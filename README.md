@@ -6,6 +6,9 @@ A lightweight LLM proxy that exposes an OpenAI-compatible API and routes each
 request to a configured upstream provider. No database, no dashboard: the whole
 instance is defined by four files.
 
+Release binaries target Linux (386, amd64, arm64), Windows (386, amd64, arm64),
+and macOS (amd64, arm64). The 32-bit x86 builds use Go's `386` target.
+
 Routes:
 
 - `POST /v1/chat/completions` (streaming supported)

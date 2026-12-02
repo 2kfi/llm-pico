@@ -15,6 +15,31 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  x86-32:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test Linux/386
+        env:
+          GOARCH: 386
+          CGO_ENABLED: '0'
+        run: go test -count=1 ./...
+
+      - name: Cross-build Windows/386
+        env:
+          GOOS: windows
+          GOARCH: 386
+          CGO_ENABLED: '0'
+        run: go build -trimpath -o llm-pico-windows-386.exe ./cmd/llm-pico
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
