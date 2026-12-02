@@ -788,8 +788,10 @@ func (s *Service) callStreaming(
 					if stalled.Load() {
 						err = fmt.Errorf("upstream %s stream stalled for %s: %w", target.ProviderSlug, idle, err)
 					}
-					_ = pw.CloseWithError(err)
+					// Publish the stream error only after releasing its
+					// reservation; readers observe the error after accounting settles.
 					streamFinalize(err)
+					_ = pw.CloseWithError(err)
 					return
 				}
 				break
@@ -819,7 +821,6 @@ func (s *Service) callStreaming(
 			}
 		}
 		_ = stream.Close()
-		_ = pw.Close()
 
 		if last != nil {
 			info.TotalTokens = last.TotalTokens
@@ -828,7 +829,10 @@ func (s *Service) callStreaming(
 		}
 		info.Latency = time.Since(start)
 		ac.router.RecordLatency(target, info.Latency)
+		// EOF is the completion signal to the caller. Reconcile usage before
+		// closing the pipe so a fully drained response is already accounted.
 		streamFinalize(nil)
+		_ = pw.Close()
 	}()
 
 	return &http.Response{
