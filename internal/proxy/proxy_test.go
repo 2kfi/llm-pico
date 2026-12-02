@@ -299,14 +299,15 @@ func TestStreamingReconcilesActualUsage(t *testing.T) {
 	}
 
 	deadline := time.Now().Add(2 * time.Second)
-	for lim.Usage("", "m", "alpha", ratelimit.LevelModel, ratelimit.RPM) != 1 {
+	for {
+		got := lim.Usage("", "m", "alpha", ratelimit.LevelModel, ratelimit.TPM)
+		if got == 5 {
+			break
+		}
 		if time.Now().After(deadline) {
-			t.Fatal("stream accounting never settled")
+			t.Fatalf("stream accounting never reconciled: TPM usage = %d, want the provider-reported 5", got)
 		}
 		time.Sleep(5 * time.Millisecond)
-	}
-	if got := lim.Usage("", "m", "alpha", ratelimit.LevelModel, ratelimit.TPM); got != 5 {
-		t.Fatalf(" TPM usage = %d, want the provider-reported 5 (not the pre-reserved estimate)", got)
 	}
 }
 
