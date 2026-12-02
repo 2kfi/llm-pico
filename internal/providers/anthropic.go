@@ -305,11 +305,12 @@ func buildAnthropic(body []byte, model string, cfg anthropicConfig) (*anthropicR
 	// Tool call ids are opaque to Anthropic but must round-trip exactly:
 	// every tool_result is paired by id, so resolve ids by function name for
 	// callers that omit tool_call_id on the result.
-	idsByName := map[string]string{}
+	idsByName := map[string][]string{}
+	nextByName := map[string]int{}
 	for _, m := range src.Messages {
 		for _, tc := range m.ToolCalls {
 			if tc.ID != "" && tc.Function.Name != "" {
-				idsByName[tc.Function.Name] = tc.ID
+				idsByName[tc.Function.Name] = append(idsByName[tc.Function.Name], tc.ID)
 			}
 		}
 	}
@@ -345,7 +346,16 @@ func buildAnthropic(body []byte, model string, cfg anthropicConfig) (*anthropicR
 				})
 			}
 		case "tool", "function":
-			id := firstNonEmpty(m.ToolCallID, idsByName[m.Name])
+			id := m.ToolCallID
+			if id == "" {
+				// Results with no id are paired in call order, so parallel
+				// calls to one function do not all resolve to the last id.
+				ids := idsByName[m.Name]
+				if i := nextByName[m.Name]; i < len(ids) {
+					id = ids[i]
+					nextByName[m.Name] = i + 1
+				}
+			}
 			if id == "" {
 				// An id-less tool result cannot be paired, and Anthropic
 				// rejects it rather than guessing; dropping it keeps the rest

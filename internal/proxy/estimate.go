@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -140,33 +141,5 @@ func textTokens(s string) int64 {
 // containsVideoMedia reports whether an image_url part carries a video data
 // URI, which some clients use because OpenAI has no video part type.
 func containsVideoMedia(raw json.RawMessage) bool {
-	return len(raw) > 0 && containsFold(string(raw), "data:video/")
-}
-
-// containsFold is a small case-insensitive substring check, avoiding a
-// strings.ToLower allocation on every part.
-func containsFold(haystack, needle string) bool {
-	if len(needle) > len(haystack) {
-		return false
-	}
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		match := true
-		for j := 0; j < len(needle); j++ {
-			a, b := haystack[i+j], needle[j]
-			if 'A' <= a && a <= 'Z' {
-				a += 'a' - 'A'
-			}
-			if 'A' <= b && b <= 'Z' {
-				b += 'a' - 'A'
-			}
-			if a != b {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
+	return len(raw) > 0 && strings.Contains(strings.ToLower(string(raw)), "data:video/")
 }

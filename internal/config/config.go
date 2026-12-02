@@ -24,7 +24,6 @@ const (
 
 // CircuitBreakerSettings controls when a provider is taken out of rotation.
 type CircuitBreakerSettings struct {
-	Enabled          bool
 	FailureThreshold int
 	RecoveryTimeout  int // seconds
 }
@@ -112,8 +111,7 @@ type Config struct {
 	RouterSettings  RouterSettings
 	ModelList       []ModelEntry
 	// ProxyKeys are the raw client bearer keys from PROXY_KEYS.
-	ProxyKeys       []string
-	DegradationMode string
+	ProxyKeys []string
 	// providers are the provider.yaml slots, in file order.
 	providers []ProviderSlot
 }

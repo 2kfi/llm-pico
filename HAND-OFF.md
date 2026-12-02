@@ -1,5 +1,17 @@
 # HAND-OFF.md
 
+## Status (2026-11-19) — read this first
+
+HEAD is `5e56aee`, tagged `v0.5.0-AGENTIC-AGE-UPDATE`. Everything below this
+block is **historical** (written Nov 01 2026) and is superseded where it
+conflicts with the points below:
+
+- Gemini thinking / audio / video / tools work is committed (no longer uncommitted).
+- Embeddings are batched.
+- Provider metadata is forwarded on error responses.
+- Token estimation is JSON-aware two-band (`internal/proxy/estimate.go`), not `len(body)/4`.
+- Response bodies are decoded once in the server, not re-validated 2-3×.
+
 **Project:** llm-pico — lightweight LLM proxy exposing an OpenAI-compatible API
 **Repo:** https://github.com/2kfi/llm-pico (local: `/home/arkan/projects/llm-pico`, Go 1.27)
 **Deployment:** `/home/arkan/llm-pico/` — binary `llm-pico-linux-amd64`, server running on port **4400**

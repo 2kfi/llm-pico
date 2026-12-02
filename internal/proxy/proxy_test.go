@@ -46,8 +46,7 @@ func cfgInt(v int) *int { return &v }
 // at the test upstream.
 func chatConfig(upstream *httptest.Server, modelName string, slots ...string) *config.Config {
 	cfg := &config.Config{
-		ModelList:       []config.ModelEntry{},
-		DegradationMode: "normal",
+		ModelList: []config.ModelEntry{},
 	}
 	for _, s := range slots {
 		cfg.ModelList = append(cfg.ModelList, config.ModelEntry{
@@ -500,6 +499,9 @@ func TestUpstreamRateLimitMetadata(t *testing.T) {
 	if apiErr.Source != httpx.SourceUpstream {
 		t.Errorf("source = %q, want upstream", apiErr.Source)
 	}
+	if apiErr.Type != httpx.TypeRateLimited {
+		t.Errorf("type = %q, want %q", apiErr.Type, httpx.TypeRateLimited)
+	}
 	if apiErr.RetryAfter != 3 {
 		t.Errorf("RetryAfter = %d, want the upstream's 3", apiErr.RetryAfter)
 	}
@@ -655,5 +657,60 @@ func TestEstimateTokensIgnoresMediaBulk(t *testing.T) {
 	got := EstimateBodyTokens(body)
 	if got > 5000 {
 		t.Fatalf("estimate = %d for a 1 MB inline image, want a flat media band", got)
+	}
+}
+
+// A reservation taken before the first attempt must come back when a retry
+// aborts before sending anything: otherwise the capacity is charged for a
+// request that was never served.
+func TestRetryAbortRefundsReservation(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer upstream.Close()
+
+	cfg := chatConfig(upstream, "m", "a")
+	cfg.ModelList[0].Retries = cfgInt(1)
+	cfg.ModelList[0].RPM = cfgInt(5)
+	lim := ratelimit.New()
+	defer lim.Stop()
+	svc := newService(t, cfg, lim)
+
+	in := DispatchInput{Model: "m", RouteType: RouteChat, Body: []byte(`{}`)}
+	if _, err := svc.Dispatch(context.Background(), in); err == nil {
+		t.Fatal("dispatch must fail when the only upstream is rate limited")
+	}
+
+	used := lim.Usage(keyHash(in), "m", "a", ratelimit.LevelModel, ratelimit.RPM)
+	if used != 0 {
+		t.Errorf("RPM usage after a failed retry = %d, want 0 (reservation refunded)", used)
+	}
+}
+
+// A completed upstream call feeds the router's latency window so /v1/status
+// reports real numbers instead of zeros.
+func TestDispatchRecordsUpstreamLatency(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Status reports whole milliseconds, so the sample must clear 1ms.
+		time.Sleep(5 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer upstream.Close()
+	svc := newService(t, chatConfig(upstream, "m", "a"), nil)
+
+	if _, err := svc.Dispatch(context.Background(), DispatchInput{
+		Model: "m", RouteType: RouteChat, Body: []byte(`{"model":"m"}`),
+	}); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+
+	status := svc.Router().Status("m")
+	if len(status) == 0 {
+		t.Fatal("status for model 'm' missing")
+	}
+	if status[0].LatencyP50MS <= 0 {
+		t.Errorf("latency_p50_ms = %d, want a recorded sample", status[0].LatencyP50MS)
 	}
 }

@@ -42,14 +42,12 @@ func Load(dir string) (*Config, error) {
 			// not slow: agents need to be told rather than hang forever.
 			StreamIdleTimeout: 300,
 			CircuitBreaker: CircuitBreakerSettings{
-				Enabled:          true,
 				FailureThreshold: 3,
 				RecoveryTimeout:  30,
 			},
 		},
-		DegradationMode: "normal",
-		ProxyKeys:       env.ProxyKeys,
-		providers:       slots,
+		ProxyKeys: env.ProxyKeys,
+		providers: slots,
 	}
 	for _, m := range models {
 		cfg.ModelList = append(cfg.ModelList, m.slots...)

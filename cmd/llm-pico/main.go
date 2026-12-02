@@ -130,11 +130,14 @@ func run(opts runOptions) error {
 		drain = time.Duration(idle)*time.Second + 30*time.Second
 	}
 
-	httpServer := startHTTP(opts, svc, drain)
+	httpServer := startHTTP(opts, svc)
 
 	// A misconfigured upstream should not stop serving the healthy ones, so
 	// key and endpoint problems are probed in the background and logged only.
-	go probeUpstreams(svc, opts.log)
+	reprobe := make(chan struct{}, 1)
+	probeStop := make(chan struct{})
+	defer close(probeStop)
+	go probeUpstreams(svc, opts.log, reprobe, probeStop)
 
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
@@ -152,6 +155,11 @@ func run(opts runOptions) error {
 			}
 			svc.Reload(newCfg, newReg)
 			opts.log.Info("configuration reloaded")
+			// A burst of reloads collapses into one fresh probe pass.
+			select {
+			case reprobe <- struct{}{}:
+			default:
+			}
 		}
 	}()
 
@@ -190,11 +198,10 @@ func run(opts runOptions) error {
 }
 
 // startHTTP builds the listener and the server without serving yet.
-func startHTTP(opts runOptions, svc *proxy.Service, drain time.Duration) *http.Server {
+func startHTTP(opts runOptions, svc *proxy.Service) *http.Server {
 	srv := server.New(server.Options{
-		Proxy:        svc,
-		Logger:       opts.log,
-		DrainTimeout: drain,
+		Proxy:  svc,
+		Logger: opts.log,
 	})
 	return &http.Server{
 		Addr:    fmt.Sprintf("%s:%d", opts.host, opts.port),
@@ -212,47 +219,114 @@ func startHTTP(opts runOptions, svc *proxy.Service, drain time.Duration) *http.S
 // adapter could not build.
 var minimalProbeBody = []byte(`{"messages":[{"role":"user","content":"hi"}],"max_tokens":1}`)
 
-// probeUpstreams probes each configured slot once at boot and then backs off,
-// logging failures without ever affecting request handling.
-func probeUpstreams(svc *proxy.Service, log *slog.Logger) {
+// probeTarget is one configured model slot, paired with its own provider.
+type probeTarget struct {
+	modelName   string
+	provider    string
+	adapter     string
+	adapterBase string
+	requestBase string
+	key         string
+	model       string
+}
+
+// probeTargets pairs every model slot with the provider that actually serves
+// it, so a probe never sends a model's key through another adapter.
+func probeTargets(ps []config.ProviderSlot, models []config.ModelEntry) []probeTarget {
+	byName := make(map[string]config.ProviderSlot, len(ps))
+	for _, p := range ps {
+		byName[p.Name] = p
+	}
+	out := make([]probeTarget, 0, len(models))
+	for _, m := range models {
+		p, ok := byName[m.Provider]
+		if !ok {
+			continue
+		}
+		key := m.ModelParams.APIKey
+		if key == "" && len(m.ModelParams.APIKeys) > 0 {
+			key = m.ModelParams.APIKeys[0]
+		}
+		base := m.ModelParams.APIBase
+		if base == "" {
+			base = p.BaseURL
+		}
+		out = append(out, probeTarget{
+			modelName:   m.ModelName,
+			provider:    m.Provider,
+			adapter:     p.Adapter,
+			adapterBase: p.BaseURL,
+			requestBase: base,
+			key:         key,
+			model:       m.ModelParams.Model,
+		})
+	}
+	return out
+}
+
+// probePass records what each target actually supports and returns the number
+// of failures. Capabilities stay from the last successful pass while a fresh
+// pass runs: shortcut: a removed model keeps its old caps in memory until
+// restart, upgrade by clearing caps on reload if the listing drives routing.
+func probePass(svc *proxy.Service, log *slog.Logger, targets []probeTarget) int {
+	reg := svc.Registry()
+	var failed int
+	for _, t := range targets {
+		adapter := reg.AdapterFor(t.adapter, t.adapterBase)
+		if adapter == nil {
+			failed++
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		caps, err := adapter.Probe(ctx, providers.Request{
+			Body:    minimalProbeBody,
+			Model:   t.model,
+			APIKey:  t.key,
+			BaseURL: t.requestBase,
+		})
+		cancel()
+		if err != nil {
+			failed++
+			log.Warn("upstream probe failed", "slot", t.provider, "model", t.modelName, "error", err)
+			continue
+		}
+		// The listing advertises agent-readiness from this live answer.
+		svc.RecordCapability(t.modelName, caps)
+	}
+	return failed
+}
+
+// probeUpstreams keeps one pass loop for the process lifetime. A reload
+// signals a fresh pass; logging failures never affect request handling.
+func probeUpstreams(svc *proxy.Service, log *slog.Logger, reprobe, stop <-chan struct{}) {
 	backoff := 5 * time.Second
 	const maxBackoff = 5 * time.Minute
 	for {
 		cfg := svc.Config()
-		reg := svc.Registry()
-		var failed int
-		for _, p := range cfg.Providers() {
-			adapter := reg.AdapterFor(p.Adapter, p.BaseURL)
-			if adapter == nil {
-				continue
-			}
-			for _, slot := range cfg.ModelList {
-				key := slot.ModelParams.APIKey
-				if key == "" && len(slot.ModelParams.APIKeys) > 0 {
-					key = slot.ModelParams.APIKeys[0]
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				caps, err := adapter.Probe(ctx, providers.Request{
-					Body:    minimalProbeBody,
-					Model:   slot.ModelParams.Model,
-					APIKey:  key,
-					BaseURL: slot.ModelParams.APIBase,
-				})
-				cancel()
-				if err != nil {
-					failed++
-					log.Warn("upstream probe failed", "slot", slot.Provider, "model", slot.ModelName, "error", err)
-					continue
-				}
-				// The listing advertises agent-readiness from this live answer.
-				svc.RecordCapability(slot.ModelName, caps)
-			}
-		}
+		failed := probePass(svc, log, probeTargets(cfg.Providers(), cfg.ModelList))
 		if failed == 0 {
 			log.Info("upstream probes passed")
+			select {
+			case <-reprobe:
+				backoff = 5 * time.Second
+				continue
+			case <-stop:
+				return
+			}
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-timer.C:
+		case <-reprobe:
+			if !timer.Stop() {
+				<-timer.C
+			}
+			backoff = 5 * time.Second
+			continue
+		case <-stop:
+			timer.Stop()
 			return
 		}
-		time.Sleep(backoff)
 		if backoff < maxBackoff {
 			backoff *= 2
 		}

@@ -34,7 +34,6 @@ var Windows = []Window{RPM, TPM, RPD, TPD, CPM, CPD, ASEC, AMIN}
 type Level string
 
 const (
-	LevelUser  Level = "user"
 	LevelModel Level = "model"
 )
 
@@ -265,17 +264,18 @@ func (l *Limiter) CheckAndReserve(keyHash, modelName, slot string, level Level, 
 		sh.mu.Lock()
 		counter := l.counterFor(sh, key, w, now)
 		amount := AmountOf(w, c)
-		if counter.count+amount > limit {
+		count := counter.count
+		if count+amount > limit {
 			sh.mu.Unlock()
 			l.rollback(keyHash, modelName, slot, level, pending, now)
 			return &Rejection{
 				Window:     w,
 				Limit:      limit,
-				Count:      counter.count,
+				Count:      count,
 				RetryAfter: WindowEnd(w, now).Sub(now),
 			}
 		}
-		counter.count += amount
+		counter.count = count + amount
 		sh.mu.Unlock()
 		pending = append(pending, stagedCharge{window: w, amount: amount})
 	}

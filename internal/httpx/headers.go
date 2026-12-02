@@ -1,9 +1,7 @@
 package httpx
 
 import (
-	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -52,15 +50,6 @@ func RateLimitHeaders(limiter *ratelimit.Limiter, keyHash, modelName, slot strin
 		h.Set("X-RateLimit-"+name+"-Reset", strconv.FormatInt(ratelimit.WindowEnd(w, now).Unix(), 10))
 	}
 	return h
-}
-
-// Apply copies the given headers onto a response writer.
-func Apply(w http.ResponseWriter, headers http.Header) {
-	for k, vs := range headers {
-		for _, v := range vs {
-			w.Header().Add(k, v)
-		}
-	}
 }
 
 // ModelInfo is one caller-facing model together with the input capabilities
@@ -116,22 +105,6 @@ func ChainHeaders(actualModel string, tried []string, hops int) http.Header {
 		h.Set("X-Chain-Tried", strings.Join(tried, ","))
 	}
 	return h
-}
-
-// LogRequest renders one line for the structured access log.
-func LogRequest(method, path string, status int, latency time.Duration) string {
-	return fmt.Sprintf("%s %s %d %s", method, path, status, latency.Round(time.Millisecond))
-}
-
-// SortedKeys returns map keys in a stable order, so output generated from a
-// map is reproducible.
-func SortedKeys[V any](m map[string]V) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // ApplyHeader copies src onto dst, replacing any existing values for the same

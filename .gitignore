@@ -6,6 +6,7 @@ __pycache__/
 .env
 dist/
 build/
+bin/
 *.egg-info/
 .pytest_cache/
 .mypy_cache/

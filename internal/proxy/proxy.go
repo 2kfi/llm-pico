@@ -20,7 +20,6 @@ import (
 	"github.com/arkan/llm-pico/internal/auth"
 	"github.com/arkan/llm-pico/internal/config"
 	"github.com/arkan/llm-pico/internal/httpx"
-	"github.com/arkan/llm-pico/internal/observability"
 	"github.com/arkan/llm-pico/internal/providers"
 	"github.com/arkan/llm-pico/internal/ratelimit"
 	"github.com/arkan/llm-pico/internal/router"
@@ -37,19 +36,6 @@ const (
 	RouteTTS        RouteType = "tts"
 )
 
-// DegradationMode controls how the proxy behaves under stress.
-type DegradationMode string
-
-const (
-	// DegradationNormal processes every request.
-	DegradationNormal DegradationMode = "normal"
-	// DegradationReject refuses requests immediately with 503.
-	DegradationReject DegradationMode = "reject"
-	// DegradationFallbackOnly serves only models explicitly marked as
-	// fallbacks, shedding load from expensive primaries.
-	DegradationFallbackOnly DegradationMode = "fallback_only"
-)
-
 // Service is the request-handling core. One instance serves the process.
 //
 // Configuration, the routing table and the provider registry are held behind
@@ -57,13 +43,11 @@ const (
 // requests and without any request observing a half-applied configuration.
 type Service struct {
 	limiter *ratelimit.Limiter
-	Latency *observability.LatencyTracker
 	Log     *slog.Logger
 
 	config    atomic.Pointer[config.Config]
 	routes    atomic.Pointer[router.Router]
 	providers atomic.Pointer[providers.Registry]
-	mode      atomic.Value // DegradationMode
 
 	draining atomic.Bool
 	// inFlight covers dispatches; streamWG covers the copy goroutines that
@@ -71,9 +55,6 @@ type Service struct {
 	// for both so graceful shutdown does not cut a stream mid-flight.
 	inFlight sync.WaitGroup
 	streamWG sync.WaitGroup
-
-	// queue bounds concurrent requests in fallback_only mode.
-	sem chan struct{}
 
 	// probes caches the capability probes run at boot so the model listing can
 	// advertise agent-readiness honestly instead of guessing.
@@ -91,15 +72,12 @@ type capabilityProbes struct {
 // NewService builds a Service from a configuration snapshot.
 func NewService(cfg *config.Config, reg *providers.Registry, logger *slog.Logger) *Service {
 	s := &Service{
-		Latency: observability.NewLatencyTracker(1000),
-		Log:     logger,
-		sem:     make(chan struct{}, 512),
-		probes:  capabilityProbes{caps: map[string]providers.ModelCapability{}},
+		Log:    logger,
+		probes: capabilityProbes{caps: map[string]providers.ModelCapability{}},
 	}
 	s.config.Store(cfg)
 	s.routes.Store(router.New(cfg))
 	s.providers.Store(reg)
-	s.mode.Store(DegradationNormal)
 	return s
 }
 
@@ -124,15 +102,6 @@ func (s *Service) Registry() *providers.Registry { return s.providers.Load() }
 
 // Router returns the current routing table.
 func (s *Service) Router() *router.Router { return s.routes.Load() }
-
-// Mode returns the current degradation mode.
-func (s *Service) Mode() DegradationMode {
-	m, _ := s.mode.Load().(DegradationMode)
-	return m
-}
-
-// SetMode changes the degradation mode.
-func (s *Service) SetMode(m DegradationMode) { s.mode.Store(m) }
 
 // BeginDrain stops admitting new requests and waits for in-flight ones to
 // finish, up to a deadline.
@@ -196,12 +165,7 @@ func (s *Service) Dispatch(ctx context.Context, in DispatchInput) (*http.Respons
 	cfg := s.Config()
 	r := s.Router()
 
-	tracer := observability.NewTracer(newRequestID())
-
-	admittedFallback, err := s.admit(ctx, in, cfg)
-	if err != nil {
-		return nil, err
-	}
+	requestID := newRequestID()
 
 	model := in.Model
 	allSlots := kindSlots(cfg, model, in.RouteType)
@@ -210,10 +174,11 @@ func (s *Service) Dispatch(ctx context.Context, in DispatchInput) (*http.Respons
 			fmt.Sprintf("model '%s' does not support this endpoint", in.Model))
 	}
 
-	allSlots, err = mediaSlots(allSlots, in)
+	filtered, err := mediaSlots(allSlots, in)
 	if err != nil {
 		return nil, err
 	}
+	allSlots = filtered
 
 	slots := slotsWithinContext(allSlots, in)
 	if len(slots) == 0 {
@@ -232,7 +197,7 @@ func (s *Service) Dispatch(ctx context.Context, in DispatchInput) (*http.Respons
 		}
 	}
 
-	ac := &attemptCtx{tracer: tracer, cfg: cfg, router: r, semOwned: admittedFallback, budget: budget}
+	ac := &attemptCtx{requestID: requestID, cfg: cfg, router: r, budget: budget}
 
 	var (
 		lastErr error
@@ -410,51 +375,13 @@ func estimateTokens(in DispatchInput) int64 {
 
 // attemptCtx is the immutable context of one dispatched request.
 type attemptCtx struct {
-	tracer *observability.Tracer
-	cfg    *config.Config
-	router *router.Router
-	// semOwned records that this request holds a fallback_only semaphore
-	// slot, which release must hand back.
-	semOwned bool
+	requestID string
+	cfg       *config.Config
+	router    *router.Router
 	// budget bounds the request's total upstream attempts; zero is unbounded.
 	budget int
 	// attempts counts what the walk actually sent upstream.
 	attempts int
-}
-
-// admit applies the current degradation mode before any work is done. It
-// reports whether the request took a fallback_only semaphore slot, so release
-// can hand back exactly what this request took even if the mode changes
-// mid-flight.
-func (s *Service) admit(ctx context.Context, in DispatchInput, cfg *config.Config) (semOwned bool, err error) {
-	switch s.Mode() {
-	case DegradationReject:
-		return false, httpx.Degraded("service degraded: requests temporarily rejected")
-	case DegradationFallbackOnly:
-		// Only admit a bounded number of concurrent requests, so a provider
-		// that is failing can be given room to recover.
-		select {
-		case s.sem <- struct{}{}:
-			return true, nil
-		case <-ctx.Done():
-			return true, httpx.UpstreamTimeout("request cancelled while queued")
-		default:
-			return false, httpx.Degraded("service degraded: concurrency limit reached")
-		}
-	default:
-		return false, nil
-	}
-}
-
-// release frees a semaphore slot taken by admit.
-func (s *Service) release(semOwned bool) {
-	if !semOwned {
-		return
-	}
-	select {
-	case <-s.sem:
-	default:
-	}
 }
 
 // reservation is the per-request rate-limit accounting, threaded through the
@@ -488,9 +415,8 @@ func (s *Service) attemptSlot(ctx context.Context, ac *attemptCtx, in DispatchIn
 		maxTries = max(1, *slot.Retries+1)
 	}
 	var (
-		res       *reservation
-		lastErr   error
-		tracedOne bool
+		res     *reservation
+		lastErr error
 	)
 
 	for try := 0; try < maxTries; try++ {
@@ -507,15 +433,11 @@ func (s *Service) attemptSlot(ctx context.Context, ac *attemptCtx, in DispatchIn
 			if errors.As(err, &cooldown) {
 				retryAfter = int(cooldown.RetryAfter.Seconds()) + 1
 			}
+			s.refund(res)
 			return nil, &quotaError{err: httpx.RateLimited(
 				fmt.Sprintf("model '%s' has no capacity on provider '%s'", modelName, slot.Provider),
 				retryAfter,
 			)}
-		}
-
-		if !tracedOne {
-			ac.tracer.Add("resolve:"+modelName, modelName, target.ProviderSlug, "ok", "", time.Time{})
-			tracedOne = true
 		}
 
 		// Limits are charged per slot, plus once at model level; a retry loop
@@ -523,6 +445,7 @@ func (s *Service) attemptSlot(ctx context.Context, ac *attemptCtx, in DispatchIn
 		if res == nil {
 			quota, err := s.reserve(in, modelName, slot)
 			if quota == nil {
+				s.refund(res)
 				return nil, &quotaError{err: err}
 			}
 			res = quota
@@ -534,10 +457,9 @@ func (s *Service) attemptSlot(ctx context.Context, ac *attemptCtx, in DispatchIn
 
 		if err == nil {
 			ac.router.RecordSuccess(target)
-			ac.tracer.Add("proxy:"+modelName, modelName, target.ProviderSlug, "ok", "", time.Time{})
 			if resp != nil {
 				httpx.ApplyHeader(resp.Header, res.headers)
-				resp.Header.Set("X-Request-Id", ac.tracer.ID())
+				resp.Header.Set("X-Request-Id", ac.requestID)
 			}
 			// Buffer calls have already settled inline; stream calls
 			// settle from their copy goroutine once usage is known, and
@@ -548,16 +470,12 @@ func (s *Service) attemptSlot(ctx context.Context, ac *attemptCtx, in DispatchIn
 		var apiErr *httpx.Error
 		if errors.As(err, &apiErr) && isTerminal(err) {
 			ac.router.RecordFailure(target, apiErr.Status)
-			ac.tracer.Add("error:"+modelName, modelName, target.ProviderSlug, "fail",
-				fmt.Sprint(apiErr.Status), time.Time{})
 			s.refund(res)
 			return nil, err
 		}
 
 		status := statusOf(err)
 		ac.router.RecordFailure(target, status)
-		ac.tracer.Add("error:"+modelName, modelName, target.ProviderSlug, "fail",
-			fmt.Sprint(status), time.Time{})
 		lastErr = err
 
 		// Back off between tries on this slot instead of hammering a
@@ -737,7 +655,6 @@ func (s *Service) call(
 	}
 
 	start := time.Now()
-	s.release(ac.semOwned)
 
 	var (
 		resp *providers.Response
@@ -775,7 +692,7 @@ func (s *Service) call(
 		u = bufferedUsage(resp.Body)
 	}
 	u.Latency = time.Since(start)
-	s.Latency.Record(target.Model.ModelName, target.ProviderSlug, int(u.Latency.Milliseconds()))
+	ac.router.RecordLatency(target, u.Latency)
 
 	out := &http.Response{
 		StatusCode:    resp.StatusCode,
@@ -910,7 +827,7 @@ func (s *Service) callStreaming(
 			info.CachedTokens = last.CachedTokens
 		}
 		info.Latency = time.Since(start)
-		s.Latency.Record(target.Model.ModelName, target.ProviderSlug, int(info.Latency.Milliseconds()))
+		ac.router.RecordLatency(target, info.Latency)
 		streamFinalize(nil)
 	}()
 
@@ -977,9 +894,15 @@ func upstreamError(err error, slug string, attempts int) error {
 		if provider == "" {
 			provider = endpoint.Provider
 		}
+		typ := usage.Classify(status, msg)
+		if status == http.StatusTooManyRequests {
+			// Upstream and proxy limits share one wire type; Source tells
+			// the walk whether another slot can still help.
+			typ = httpx.TypeRateLimited
+		}
 		apiErr := &httpx.Error{
 			Status:  status,
-			Type:    usage.Classify(status, msg),
+			Type:    typ,
 			Message: truncate(msg, 2000),
 			// An upstream limit is the provider's wall, not the caller's:
 			// the slot walk keeps going on it.

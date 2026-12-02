@@ -3,7 +3,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sync/atomic"
-	"time"
 
 	"github.com/arkan/llm-pico/internal/auth"
 	"github.com/arkan/llm-pico/internal/config"
@@ -29,8 +27,6 @@ type Options struct {
 	// have their own, larger limit because a shared 64 MiB bound would
 	// refuse long recordings.
 	MaxBodyBytes int64
-	// DrainTimeout bounds how long shutdown waits for in-flight requests.
-	DrainTimeout time.Duration
 }
 
 // Server owns the HTTP surface.
@@ -58,9 +54,6 @@ type proxyKeySet struct {
 func New(opts Options) *Server {
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = 64 << 20 // 64 MiB
-	}
-	if opts.DrainTimeout <= 0 {
-		opts.DrainTimeout = 30 * time.Second
 	}
 	s := &Server{
 		proxy:   opts.Proxy,
@@ -267,8 +260,6 @@ func (s *Server) resolveIdentity(r *http.Request) (*auth.Identity, *httpx.Error)
 
 	cfg := s.proxy.Config()
 
-	// Each request builds the hash set; the key list is small and reload
-	// replaces cfg wholesale, so there is nothing to invalidate.
 	hash := auth.HashKey(raw)
 	if _, known := s.proxyKeySet(cfg)[hash]; !known {
 		return nil, httpx.Unauthorized("invalid API key")
@@ -405,15 +396,6 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, s.proxy.Router().AllStatus())
-}
-
-// Shutdown drains in-flight requests and waits for them to finish.
-func (s *Server) Shutdown(ctx context.Context) bool {
-	s.proxy.BeginDrain(s.opts.DrainTimeout)
-	if s.limiter != nil {
-		s.limiter.Stop()
-	}
-	return true
 }
 
 // readBody reads and closes a request body, bounded by the MaxBytesReader the

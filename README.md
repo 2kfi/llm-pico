@@ -12,6 +12,7 @@ Routes:
 - `POST /v1/embeddings`
 - `POST /v1/audio/speech` (TTS), `POST /v1/audio/transcriptions` (STT)
 - `GET /v1/models`, `GET /v1/models/{id}` (canonical names only)
+- `GET /v1/status` (per-provider health, breaker state, latency)
 - `GET /health`
 
 ## Config files
@@ -62,7 +63,14 @@ gpt-4o-mini:
   tpd: 10000000
   media: image, audio   # optional (chat only): allowed input kinds
   thinking: true        # optional (chat only): accepts reasoning_effort
+  retries: 2            # optional: retries per slot (overrides the global default of 2)
+  attempt-budget: 5     # optional: cap on total upstream attempts across the slot walk
+  max-output: 8192      # optional: output cap when the caller sets none
+  cache: false          # optional: false disables the proxy's prompt-cache injection (default true)
 ```
+
+`attempt-budget` and `max-output` also accept underscores (`attempt_budget`,
+`max_output`). `retries: 0` means a single try per slot.
 
 A model's `kind` determines which endpoints serve it and which limit fields
 apply:
@@ -71,7 +79,7 @@ apply:
 |--------------------|-------------------|---------------------------------------------------|
 | `rpm`              | chat, embeddings, tts, stt | requests per minute                     |
 | `rpd`              | chat, embeddings, tts, stt | requests per day                        |
-| `tpm` / `tpd`      | chat, embeddings  | tokens (est. body/4 + max_tokens; reconciled to provider-reported usage) |
+| `tpm` / `tpd`      | chat, embeddings  | tokens (JSON-aware two-band estimate + max_tokens; reconciled to provider-reported usage) |
 | `cpm` / `cpd`      | tts               | characters of the request `input` (per minute/day) |
 | `daily-audio-sec`  | tts, stt          | audio seconds per day (tts: `len(input)/15` estimate generated; stt: `~32 kB/s` estimate of the upload) |
 | `audio-min`        | stt               | audio minutes per day, same estimate as above rounded up |
@@ -90,9 +98,11 @@ controls (`reasoning_effort` or `thinking_budget`, mapped to Gemini's thinking
 budget). It defaults to false because the proxy cannot know a model's
 capability.
 
-`GET /v1/models` and `/v1/models/{id}` report the result per model as
-`supports_images`, `supports_audio`, `supports_video` and `supports_thinking`,
-unioned across that model's provider slots.
+`GET /v1/models` and `/v1/models/{id}` report `supports_images`,
+`supports_audio`, `supports_video` and `supports_thinking` as the union across
+that model's provider slots. `supports_tools` and `supports_reasoning` are the
+intersection across slots, and a live probe that reports no tool support turns
+`supports_tools` off.
 
 ### Caller-facing vs upstream names
 
@@ -122,7 +132,7 @@ slot moves the request to the next slot. Caller errors (bad request, unknown
 field, kind mismatch) stop immediately.
 
 **Quota.** Every window above is enforced per model **and** per provider slot
-from one in-memory sliding-window limiter, so exhausting one slot's `rpd` never
+from one in-memory fixed-window limiter, so exhausting one slot's `rpd` never
 drains another slot's allowance. A hit on the proxy's limiter returns 429 with
 a `rate_limit_exceeded` body, `Retry-After` (window end), and
 `X-RateLimit-*` headers with remaining values. A hit on the upstream itself is
@@ -160,9 +170,20 @@ a port on generated defaults.
 Flags: `--config-dir` (default `.`), `--init <dir>`, `--host`, `--port`
 (default 4000), `--verbose` (debug logs), `--version`.
 
-Startup validates and loads all files first, then probes each configured slot
-in the background: probe failures are logged, never fatal, and retried with
-backoff. `SIGHUP` reloads all config files and swaps the routing table without
-touching in-flight requests; a failed reload keeps the previous configuration.
+Startup validates and loads all files first, then probes each configured model
+slot in the background: probe failures are logged, never fatal, and retried with
+backoff. `SIGHUP` reloads all config files, swaps the routing table without
+touching in-flight requests, and triggers a fresh probe pass; a failed reload
+keeps the previous configuration.
 On shutdown (SIGINT/SIGTERM) the listener closes and streaming responses drain
 before exit.
+
+## Testing
+
+```bash
+go test ./... -count=1
+go test -race ./...
+go test -race -tags=stress ./internal/server -run TestStress -count=1 -timeout 10m
+```
+
+The last command is the optional stress run; the first two are the normal gate.

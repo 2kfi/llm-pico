@@ -389,3 +389,189 @@ func TestLoadWithoutAliasesFile(t *testing.T) {
 		t.Errorf("upstream model = %q, want the entry key", got)
 	}
 }
+
+func testKeys() string {
+	return keysEnv("openai", "anthropic", "google", "relay", "gpu")
+}
+
+// Both the hyphenated and underscored spellings of the multi-word knobs are
+// accepted, and retries: 0 is a valid "one attempt per slot" setting.
+func TestModelKnobsParsingAndAliases(t *testing.T) {
+	models := `
+dashed:
+  kind: chat
+  providers: google-1
+  retries: 3
+  attempt-budget: 5
+  max-output: 256
+
+underscored:
+  kind: chat
+  providers: google-1
+  retries: 0
+  attempt_budget: 2
+  max_output: 128
+`
+	cfg, err := Load(writeDir(t, testKeys(), providerYAML(), models, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name                    string
+		retries, budget, maxOut int
+	}{
+		{"dashed", 3, 5, 256},
+		{"underscored", 0, 2, 128},
+	}
+	for _, tc := range cases {
+		slots := cfg.Slots(tc.name)
+		if len(slots) != 1 {
+			t.Fatalf("%s slots = %d, want 1", tc.name, len(slots))
+		}
+		got := slots[0]
+		if got.Retries == nil || *got.Retries != tc.retries {
+			t.Errorf("%s retries = %v, want %d", tc.name, got.Retries, tc.retries)
+		}
+		if got.AttemptBudget == nil || *got.AttemptBudget != tc.budget {
+			t.Errorf("%s attempt budget = %v, want %d", tc.name, got.AttemptBudget, tc.budget)
+		}
+		if got.MaxOutput == nil || *got.MaxOutput != tc.maxOut {
+			t.Errorf("%s max output = %v, want %d", tc.name, got.MaxOutput, tc.maxOut)
+		}
+	}
+}
+
+// An omitted knob stays nil so callers can distinguish "unset" from zero.
+func TestModelKnobsAbsentDefaults(t *testing.T) {
+	models := `
+plain:
+  kind: chat
+  providers: google-1
+`
+	cfg, err := Load(writeDir(t, testKeys(), providerYAML(), models, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Slots("plain")[0]
+	if got.Retries != nil || got.AttemptBudget != nil || got.MaxOutput != nil {
+		t.Errorf("unset knobs should stay nil: retries=%v budget=%v maxOut=%v",
+			got.Retries, got.AttemptBudget, got.MaxOutput)
+	}
+	if got.NoCache {
+		t.Error("cache defaults to on; NoCache should be false")
+	}
+}
+
+func TestCacheFalseSetsNoCache(t *testing.T) {
+	models := `
+uncached:
+  kind: chat
+  providers: google-1
+  cache: false
+
+cached:
+  kind: chat
+  providers: google-1
+  cache: true
+`
+	cfg, err := Load(writeDir(t, testKeys(), providerYAML(), models, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Slots("uncached")[0].NoCache {
+		t.Error("cache: false should set NoCache")
+	}
+	if cfg.Slots("cached")[0].NoCache {
+		t.Error("cache: true should leave NoCache false")
+	}
+}
+
+func TestNegativeRetriesRejected(t *testing.T) {
+	models := `
+a:
+  kind: chat
+  providers: openai-1
+  retries: -1
+`
+	_, err := Load(writeDir(t, testKeys(), providerYAML(), models, ""))
+	if err == nil || !strings.Contains(err.Error(), "must not be negative") {
+		t.Fatalf("err = %v, want a negative-retries rejection", err)
+	}
+}
+
+func TestAttemptBudgetAndMaxOutputValidation(t *testing.T) {
+	cases := []struct {
+		name, field, want string
+	}{
+		{"zero attempt-budget", "attempt-budget: 0", "must be positive"},
+		{"zero max-output", "max-output: 0", "must be positive"},
+		{"negative attempt_budget", "attempt_budget: -1", "must be positive"},
+		{"negative max_output", "max_output: -2", "must be positive"},
+		{"non-integer max-output", "max-output: lots", "must be an integer"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			models := "a:\n  kind: chat\n  providers: openai-1\n  " + tc.field + "\n"
+			_, err := Load(writeDir(t, testKeys(), providerYAML(), models, ""))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A provider-level ctx overrides the model declaration in either direction,
+// while slots on providers without an override keep the model's value.
+func TestPerSlotCtxOverridePrecedence(t *testing.T) {
+	models := `
+with-model-ctx:
+  kind: chat
+  providers: google-1, gpu-1
+  ctx: 20000
+
+without-model-ctx:
+  kind: chat
+  providers: google-1, gpu-1
+`
+	cfg, err := Load(writeDir(t, testKeys(), providerYAML(), models, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first := cfg.Slots("with-model-ctx")
+	if len(first) != 2 {
+		t.Fatalf("slots = %d, want 2", len(first))
+	}
+	if first[0].CtxOverride != nil {
+		t.Errorf("google-1 should have no override, got %v", *first[0].CtxOverride)
+	}
+	if ctx := first[0].EffectiveCtx(); ctx == nil || *ctx != 20000 {
+		t.Errorf("google-1 effective ctx = %v, want the model's 20000", ctx)
+	}
+	if first[1].CtxOverride == nil || *first[1].CtxOverride != 8192 {
+		t.Fatalf("gpu-1 override = %v, want 8192", first[1].CtxOverride)
+	}
+	if ctx := first[1].EffectiveCtx(); ctx == nil || *ctx != 8192 {
+		t.Errorf("gpu-1 effective ctx = %v, want the provider's 8192", ctx)
+	}
+
+	second := cfg.Slots("without-model-ctx")
+	if second[0].EffectiveCtx() != nil {
+		t.Errorf("google-1 effective ctx = %v, want nil", *second[0].EffectiveCtx())
+	}
+	if ctx := second[1].EffectiveCtx(); ctx == nil || *ctx != 8192 {
+		t.Errorf("gpu-1 effective ctx = %v, want 8192 even without a model ctx", ctx)
+	}
+}
+
+func TestThinkingRejectedOnEveryNonChatKind(t *testing.T) {
+	for _, kind := range []Kind{KindEmbeddings, KindTTS, KindSTT} {
+		t.Run(string(kind), func(t *testing.T) {
+			models := "a:\n  kind: " + string(kind) + "\n  providers: openai-1\n  thinking: true\n"
+			_, err := Load(writeDir(t, testKeys(), providerYAML(), models, ""))
+			if err == nil || !strings.Contains(err.Error(), "thinking does not apply") {
+				t.Fatalf("err = %v, want a thinking/kind mismatch", err)
+			}
+		})
+	}
+}

@@ -17,7 +17,7 @@ func baseConfig() *config.Config {
 			NumRetries:   2,
 			CooldownTime: 45,
 			CircuitBreaker: config.CircuitBreakerSettings{
-				Enabled: true, FailureThreshold: 3, RecoveryTimeout: 30,
+				FailureThreshold: 3, RecoveryTimeout: 30,
 			},
 		},
 	}
@@ -385,6 +385,155 @@ func TestKeyQuarantineAndStatus(t *testing.T) {
 	}
 	if !foundQuarantined {
 		t.Errorf("expected at least one key to be QUARANTINED after 403 error, keys status: %+v", statuses[0].Keys)
+	}
+}
+
+// An OPEN breaker refuses both the health-weighted draw and a request pinned
+// to that exact slot.
+func TestBreakerOpenRejects(t *testing.T) {
+	r := New(singleModelConfig())
+	g := r.groupBySlug("test-model", "openai")
+	for i := 0; i < 3; i++ {
+		g.breaker.recordFailure()
+	}
+	if state, _ := g.breaker.snapshot(); state != StateOpen {
+		t.Fatalf("breaker state = %s, want OPEN", state)
+	}
+	if g.breaker.allows() {
+		t.Fatal("OPEN breaker admitted a request before its recovery timeout")
+	}
+	if _, err := r.ResolveSlot("test-model", "openai"); !errors.Is(err, ErrModelNotFound) {
+		t.Errorf("ResolveSlot err = %v, want ErrModelNotFound", err)
+	}
+	if _, err := r.Resolve("test-model"); !errors.Is(err, ErrModelNotFound) {
+		t.Errorf("Resolve err = %v, want ErrModelNotFound with every group open", err)
+	}
+}
+
+// After the recovery timeout a single probe is admitted; further callers are
+// refused until its outcome is recorded, and a failed probe re-opens.
+func TestHalfOpenAdmitsSingleProbe(t *testing.T) {
+	r := New(singleModelConfig())
+	g := r.groupBySlug("test-model", "openai")
+	for i := 0; i < 3; i++ {
+		g.breaker.recordFailure()
+	}
+	g.breaker.mu.Lock()
+	g.breaker.openedAt = time.Now().Add(-31 * time.Second)
+	g.breaker.mu.Unlock()
+
+	if !g.breaker.allows() {
+		t.Fatal("breaker should admit a probe after the recovery timeout")
+	}
+	if state, _ := g.breaker.snapshot(); state != StateHalfOpen {
+		t.Errorf("state = %s, want HALF_OPEN", state)
+	}
+	if g.breaker.allows() {
+		t.Fatal("breaker admitted a second probe while one is in flight")
+	}
+	g.breaker.recordFailure()
+	if state, _ := g.breaker.snapshot(); state != StateOpen {
+		t.Errorf("state = %s, want OPEN after a failed probe", state)
+	}
+}
+
+// Repeated 429s escalate a key's cooldown from 10s to 30s once it has already
+// failed three times.
+func TestCooldownEscalation(t *testing.T) {
+	r := New(multiKeyConfig())
+	target, err := r.Resolve("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := func() time.Duration {
+		t.Helper()
+		for _, k := range r.Status("test-model")[0].Keys {
+			if k.Fails > 0 {
+				return time.Until(k.CooldownUntil)
+			}
+		}
+		t.Fatal("no key recorded a failure")
+		return 0
+	}
+	inRange := func(d, lo, hi time.Duration) bool { return d >= lo && d <= hi }
+
+	for i := 1; i <= 3; i++ {
+		r.RecordFailure(target, 429)
+		if d := remaining(); !inRange(d, 9*time.Second, 11*time.Second) {
+			t.Errorf("failure %d cooldown = %v, want about 10s", i, d)
+		}
+	}
+	r.RecordFailure(target, 429)
+	if d := remaining(); !inRange(d, 29*time.Second, 31*time.Second) {
+		t.Errorf("escalated cooldown = %v, want about 30s", d)
+	}
+}
+
+// 401 quarantines the credential and takes it out of rotation immediately.
+func TestQuarantineOn401(t *testing.T) {
+	r := New(multiKeyConfig())
+	first, err := r.Resolve("test-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.RecordFailure(first, 401)
+
+	wantPrefix := first.APIKey[:8] + "..." + first.APIKey[len(first.APIKey)-4:]
+	found := false
+	for _, k := range r.Status("test-model")[0].Keys {
+		if k.Prefix == wantPrefix && k.Status == "QUARANTINED" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("key status = %+v, want first key QUARANTINED", r.Status("test-model")[0].Keys)
+	}
+	second, err := r.Resolve("test-model")
+	if err != nil {
+		t.Fatalf("Resolve after quarantine: %v", err)
+	}
+	if second.APIKey == first.APIKey {
+		t.Errorf("Resolve returned the quarantined key %q", second.APIKey)
+	}
+}
+
+// Resolve picks across groups by health; ResolveSlot targets one named slot
+// and reports that slot's own cooldown instead of falling back.
+func TestResolveVersusResolveSlot(t *testing.T) {
+	r := New(dualGroupConfig())
+
+	bySlot, err := r.ResolveSlot("test-model", "groq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bySlot.ProviderSlug != "groq" || bySlot.APIKey != "gsk-gr-key" {
+		t.Errorf("ResolveSlot(groq) = %+v, want groq's key", bySlot)
+	}
+	if _, err := r.ResolveSlot("test-model", "ghost"); !errors.Is(err, ErrModelNotFound) {
+		t.Errorf("ResolveSlot(ghost) err = %v, want ErrModelNotFound", err)
+	}
+
+	groq := &Target{
+		ProviderSlug: "groq",
+		APIBase:      "https://api.groq.com/openai/v1",
+		APIKey:       "gsk-gr-key",
+		Model:        config.ModelEntry{ModelName: "test-model"},
+	}
+	r.RecordFailure(groq, 429)
+	if _, err := r.ResolveSlot("test-model", "groq"); err == nil {
+		t.Fatal("ResolveSlot(groq) should report the slot's cooldown")
+	} else {
+		var cd *CooldownError
+		if !errors.As(err, &cd) {
+			t.Errorf("ResolveSlot(groq) err = %v, want CooldownError", err)
+		}
+	}
+	resolved, err := r.Resolve("test-model")
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	if resolved.ProviderSlug != "openai" {
+		t.Errorf("Resolve = %q, want the healthy openai group", resolved.ProviderSlug)
 	}
 }
 

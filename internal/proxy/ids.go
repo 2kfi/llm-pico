@@ -6,7 +6,7 @@ import (
 )
 
 // newRequestID returns a random identifier for one request. It is echoed to
-// clients as X-Request-Id and ties a reported failure to its trace spans.
+// clients as X-Request-Id so a reported failure can be correlated.
 func newRequestID() string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {

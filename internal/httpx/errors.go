@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 )
 
 // Error codes returned in the "type" field of the error envelope.
@@ -20,7 +22,6 @@ const (
 	TypeUpstreamTimeout = "upstream_timeout"
 	TypeNotImplemented  = "not_implemented"
 	TypeInternal        = "internal_error"
-	TypeDegraded        = "degraded"
 	TypeDraining        = "draining"
 )
 
@@ -110,9 +111,12 @@ func (e *Error) Marshal() []byte {
 // Write sends the error to the client.
 func (e *Error) Write(w http.ResponseWriter) {
 	if e.RetryAfter > 0 {
-		w.Header().Set("Retry-After", itoa(e.RetryAfter))
+		w.Header().Set("Retry-After", strconv.Itoa(e.RetryAfter))
 	}
 	for k, vs := range e.Headers {
+		if e.RetryAfter > 0 && strings.EqualFold(k, "Retry-After") {
+			continue
+		}
 		for _, v := range vs {
 			w.Header().Add(k, v)
 		}
@@ -135,7 +139,6 @@ func Internal(msg string) *Error     { return Errorf(http.StatusInternalServerEr
 func NotImplemented(msg string) *Error {
 	return Errorf(http.StatusNotImplemented, TypeNotImplemented, msg)
 }
-func Degraded(msg string) *Error { return Errorf(http.StatusServiceUnavailable, TypeDegraded, msg) }
 func Draining() *Error {
 	return Errorf(http.StatusServiceUnavailable, TypeDraining, "server is shutting down")
 }
@@ -171,16 +174,6 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	_, _ = w.Write(payload)
 }
 
-// DecodeJSON parses a JSON request body into v, rejecting unknown trailing
-// content so a malformed body cannot be silently truncated.
-func DecodeJSON(r *http.Request, v any) *Error {
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(v); err != nil {
-		return BadRequest("invalid JSON body")
-	}
-	return nil
-}
-
 // FromError converts any error into an API error, mapping known kinds onto the
 // right status code and defaulting to a generic 500.
 func FromError(err error) *Error {
@@ -189,26 +182,4 @@ func FromError(err error) *Error {
 		return apiErr
 	}
 	return Internal("internal server error")
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }

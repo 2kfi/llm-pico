@@ -1439,6 +1439,32 @@ func TestToAnthropicMapsToolsAndToolMessages(t *testing.T) {
 	}
 }
 
+func TestToAnthropicPairsParallelToolResultsByIdName(t *testing.T) {
+	body := []byte(`{"messages":[
+		{"role":"user","content":"check both"},
+		{"role":"assistant","content":null,"tool_calls":[
+			{"id":"call_a","type":"function","function":{"name":"same","arguments":"{\"n\":1}"}},
+			{"id":"call_b","type":"function","function":{"name":"same","arguments":"{\"n\":2}"}}
+		]},
+		{"role":"tool","name":"same","content":"first"},
+		{"role":"tool","name":"same","content":"second"}
+	]}`)
+	out, err := toAnthropic(body, "anthropic/claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Messages) != 3 {
+		t.Fatalf("messages = %d, want user, assistant and tool results: %+v", len(out.Messages), out.Messages)
+	}
+	results, ok := out.Messages[2].Content.([]contentPart)
+	if !ok || len(results) != 2 {
+		t.Fatalf("tool content = %#v, want two tool_result blocks", out.Messages[2].Content)
+	}
+	if results[0].ToolUseID != "call_a" || results[1].ToolUseID != "call_b" {
+		t.Fatalf("tool_result ids = %q, %q, want call_a, call_b", results[0].ToolUseID, results[1].ToolUseID)
+	}
+}
+
 // Reasoning effort becomes an Anthropic thinking budget, and the stable prefix
 // gets a cache breakpoint unless the model opts out.
 func TestToAnthropicThinkingAndCacheControl(t *testing.T) {

@@ -26,7 +26,7 @@ func PrefixFromKey(rawKey string) string {
 // ExtractBearer returns the token from an Authorization header, or "".
 func ExtractBearer(header string) string {
 	const prefix = "Bearer "
-	if !strings.HasPrefix(header, prefix) {
+	if len(header) < len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
 		return ""
 	}
 	return strings.TrimSpace(header[len(prefix):])
