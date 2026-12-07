@@ -12,11 +12,22 @@ and macOS (amd64, arm64). The 32-bit x86 builds use Go's `386` target.
 Routes:
 
 - `POST /v1/chat/completions` (streaming supported)
+- `POST /v1/responses` (streaming, function tools, `previous_response_id`;
+  stored replies are in-memory and expire)
+- `GET /v1/responses/{id}`, `DELETE /v1/responses/{id}`
+- `GET /v1/responses/{id}/input_items`, `POST /v1/responses/input_tokens`
 - `POST /v1/embeddings`
-- `POST /v1/audio/speech` (TTS), `POST /v1/audio/transcriptions` (STT)
+- `POST /v1/audio/speech` (TTS), `POST /v1/audio/transcriptions` (STT),
+  `POST /v1/audio/translations` (STT to English)
+- `POST /anthropic/v1/messages` (Anthropic Messages API)
 - `GET /v1/models`, `GET /v1/models/{id}` (canonical names only)
 - `GET /v1/status` (per-provider health, breaker state, latency)
 - `GET /health`
+
+One port serves both API shapes. Point OpenAI clients at
+`http://ip:port/v1` and Anthropic clients at `http://ip:port/anthropic`, so the
+SDK appends `/v1/messages`. Anthropic clients may send the key as `x-api-key`
+instead of a bearer token.
 
 ## Config files
 

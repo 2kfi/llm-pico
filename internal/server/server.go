@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -9,13 +10,17 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync/atomic"
 
 	"github.com/arkan/llm-pico/internal/auth"
 	"github.com/arkan/llm-pico/internal/config"
 	"github.com/arkan/llm-pico/internal/httpx"
+	"github.com/arkan/llm-pico/internal/messages"
 	"github.com/arkan/llm-pico/internal/proxy"
 	"github.com/arkan/llm-pico/internal/ratelimit"
+	"github.com/arkan/llm-pico/internal/responses"
 	"github.com/arkan/llm-pico/internal/version"
 )
 
@@ -31,11 +36,12 @@ type Options struct {
 
 // Server owns the HTTP surface.
 type Server struct {
-	proxy   *proxy.Service
-	log     *slog.Logger
-	limiter *ratelimit.Limiter
-	mux     *http.ServeMux
-	opts    Options
+	proxy     *proxy.Service
+	log       *slog.Logger
+	limiter   *ratelimit.Limiter
+	mux       *http.ServeMux
+	opts      Options
+	responses *responses.Store
 
 	// keySet caches the hashed proxy keys of one configuration snapshot, so
 	// authenticating a request is a map lookup rather than a full scan.
@@ -56,10 +62,11 @@ func New(opts Options) *Server {
 		opts.MaxBodyBytes = 64 << 20 // 64 MiB
 	}
 	s := &Server{
-		proxy:   opts.Proxy,
-		log:     opts.Logger,
-		limiter: opts.Proxy.Limiter(),
-		opts:    opts,
+		proxy:     opts.Proxy,
+		log:       opts.Logger,
+		limiter:   opts.Proxy.Limiter(),
+		opts:      opts,
+		responses: responses.NewStore(256, 0),
 	}
 	s.mux = s.routes()
 	return s
@@ -78,6 +85,11 @@ func (s *Server) routes() *http.ServeMux {
 
 	// OpenAI-compatible surface.
 	mux.HandleFunc("POST /v1/chat/completions", s.handle(proxy.RouteChat))
+	mux.HandleFunc("POST /v1/responses", s.handle(proxy.RouteResponses))
+	mux.HandleFunc("GET /v1/responses/{id}", s.getResponse)
+	mux.HandleFunc("DELETE /v1/responses/{id}", s.deleteResponse)
+	mux.HandleFunc("GET /v1/responses/{id}/input_items", s.listInputItems)
+	mux.HandleFunc("POST /v1/responses/input_tokens", s.inputTokens)
 	// The legacy text-completions shape was never wired through; reject it
 	// with a clear message so old tooling does not guess at it.
 	mux.HandleFunc("POST /v1/completions", func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +97,11 @@ func (s *Server) routes() *http.ServeMux {
 	})
 	mux.HandleFunc("POST /v1/embeddings", s.handle(proxy.RouteEmbeddings))
 	mux.HandleFunc("POST /v1/audio/transcriptions", s.handle(proxy.RouteSTT))
+	mux.HandleFunc("POST /v1/audio/translations", s.handle(proxy.RouteTranslations))
 	mux.HandleFunc("POST /v1/audio/speech", s.handle(proxy.RouteTTS))
+	// Anthropic-compatible surface. The SDK appends /v1/messages to
+	// ANTHROPIC_BASE_URL, so clients point at http://ip:port/anthropic.
+	mux.HandleFunc("POST /anthropic/v1/messages", s.handle(proxy.RouteMessages))
 	mux.HandleFunc("GET /v1/models", s.listModels)
 	mux.HandleFunc("GET /v1/models/{id}", s.getModel)
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
@@ -104,7 +120,7 @@ func (s *Server) handle(route proxy.RouteType) http.HandlerFunc {
 		// their own ceiling; every other route shares the general bound.
 		// The limit is installed before anything reads the body.
 		limit := s.opts.MaxBodyBytes
-		if route == proxy.RouteSTT {
+		if isAudioUpload(route) {
 			limit = maxAudioBytes
 		}
 
@@ -140,17 +156,11 @@ func (s *Server) handle(route proxy.RouteType) http.HandlerFunc {
 			return
 		}
 
-		input := proxy.DispatchInput{
-			Body:      body,
-			Identity:  identity,
-			RouteType: route,
-		}
-
 		// One decode serves every peek below. The old path validated the body
 		// and then unmarshalled it again for each field, which is real memory
 		// on a large agent payload.
 		var fields map[string]any
-		if route != proxy.RouteSTT {
+		if !isAudioUpload(route) {
 			decoded, ok := decodeMap(body)
 			if !ok {
 				httpx.BadRequest("invalid JSON body").Write(w)
@@ -159,8 +169,46 @@ func (s *Server) handle(route proxy.RouteType) http.HandlerFunc {
 			fields = decoded
 		}
 
+		// The Responses API is translated to chat completions at this
+		// boundary; every adapter already speaks that shape, so the caller
+		// gets one API regardless of which provider serves the model.
+		var prepared *responses.Prepared
+		if route == proxy.RouteResponses {
+			previous, apiErr := s.previousMessages(fields)
+			if apiErr != nil {
+				apiErr.Write(w)
+				return
+			}
+			translated, apiErr := responses.Prepare(fields, previous)
+			if apiErr != nil {
+				apiErr.Write(w)
+				return
+			}
+			prepared = translated
+			body = translated.Chat
+		}
+
+		// Anthropic's Messages API is translated the same way, so Claude
+		// clients reach every configured provider through one route.
+		var preparedMessages *messages.Prepared
+		if route == proxy.RouteMessages {
+			translated, apiErr := messages.Prepare(fields)
+			if apiErr != nil {
+				apiErr.Write(w)
+				return
+			}
+			preparedMessages = translated
+			body = translated.Chat
+		}
+
+		input := proxy.DispatchInput{
+			Body:      body,
+			Identity:  identity,
+			RouteType: route,
+		}
+
 		switch route {
-		case proxy.RouteSTT:
+		case proxy.RouteSTT, proxy.RouteTranslations:
 			// The multipart parser needs a live reader; the body has
 			// already been bounded and read above.
 			r.Body = io.NopCloser(bytes.NewReader(body))
@@ -181,6 +229,12 @@ func (s *Server) handle(route proxy.RouteType) http.HandlerFunc {
 			// Spoken cadence is roughly fifteen characters per second.
 			input.AudioSeconds = (input.Chars + 14) / 15
 			input.MaxTokens = 0
+		case proxy.RouteResponses:
+			input.Model = prepared.Model
+			input.MaxTokens = prepared.MaxTokens
+		case proxy.RouteMessages:
+			input.Model = preparedMessages.Model
+			input.MaxTokens = preparedMessages.MaxTokens
 		default:
 			input.Model = stringField(fields, "model")
 			// A request that does not set max_tokens gets the provider's own
@@ -215,9 +269,272 @@ func (s *Server) handle(route proxy.RouteType) http.HandlerFunc {
 		defer resp.Body.Close()
 
 		copyResponseHeaders(w.Header(), resp.Header)
+		if route == proxy.RouteResponses {
+			if prepared.Stream {
+				s.streamResponses(w, resp, prepared)
+			} else {
+				s.respondResponses(w, resp, prepared)
+			}
+			return
+		}
+		if route == proxy.RouteMessages {
+			if preparedMessages.Stream {
+				s.streamMessages(w, resp, preparedMessages)
+			} else {
+				s.respondMessages(w, resp, preparedMessages)
+			}
+			return
+		}
 		w.WriteHeader(resp.StatusCode)
 		copyBody(w, resp)
 	}
+}
+
+// respondResponses translates a buffered chat completion into a Responses
+// object and stores it when the request asked for retention.
+func (s *Server) respondResponses(w http.ResponseWriter, resp *http.Response, p *responses.Prepared) {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		httpx.Upstream(http.StatusBadGateway, "could not read upstream response").Write(w)
+		return
+	}
+	result, err := responses.FromChat(body, p)
+	if err != nil {
+		httpx.Upstream(http.StatusBadGateway, "could not translate upstream response").Write(w)
+		return
+	}
+	s.rememberResponse(p, result)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(result.Body)
+}
+
+// streamResponses rewrites the chat SSE stream into Responses events. The
+// upstream chunks stay chat-shaped so the proxy's usage accounting, which
+// parses that shape, keeps working unchanged.
+func (s *Server) streamResponses(w http.ResponseWriter, resp *http.Response, p *responses.Prepared) {
+	write := startSSE(w)
+	translator := responses.NewStream(p)
+	if !write(translator.Start()) {
+		return
+	}
+	copySSE(resp.Body, func(data []byte) bool { return write(translator.Feed(data)) })
+	frames, result := translator.Finish()
+	write(frames)
+	s.rememberResponse(p, result)
+}
+
+// respondMessages translates a buffered chat completion into a Messages object.
+func (s *Server) respondMessages(w http.ResponseWriter, resp *http.Response, p *messages.Prepared) {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		httpx.Upstream(http.StatusBadGateway, "could not read upstream response").Write(w)
+		return
+	}
+	translated, err := messages.FromChat(body, p)
+	if err != nil {
+		httpx.Upstream(http.StatusBadGateway, "could not translate upstream response").Write(w)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(translated)
+}
+
+// streamMessages rewrites the chat SSE stream into Anthropic's typed events.
+func (s *Server) streamMessages(w http.ResponseWriter, resp *http.Response, p *messages.Prepared) {
+	write := startSSE(w)
+	translator := messages.NewStream(p)
+	if !write(translator.Start()) {
+		return
+	}
+	copySSE(resp.Body, func(data []byte) bool { return write(translator.Feed(data)) })
+	write(translator.Finish())
+}
+
+// startSSE writes the stream headers and returns a frame writer that flushes
+// after each batch, so a client sees deltas as the upstream produces them.
+func startSSE(w http.ResponseWriter) func([][]byte) bool {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+	return func(frames [][]byte) bool {
+		for _, frame := range frames {
+			if _, err := w.Write(frame); err != nil {
+				return false
+			}
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return true
+	}
+}
+
+// copySSE feeds each chat SSE payload to fn until [DONE] or a write fails.
+func copySSE(body io.Reader, fn func([]byte) bool) {
+	scanner := bufio.NewScanner(body)
+	scanner.Buffer(make([]byte, 64*1024), 4<<20)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		data := bytes.TrimSpace(line[len("data:"):])
+		if bytes.Equal(data, []byte("[DONE]")) {
+			return
+		}
+		if !fn(data) {
+			return
+		}
+	}
+}
+
+// isAudioUpload reports whether a route carries a multipart audio upload.
+func isAudioUpload(route proxy.RouteType) bool {
+	return route == proxy.RouteSTT || route == proxy.RouteTranslations
+}
+
+// rememberResponse keeps a reply for previous_response_id and retrieval.
+func (s *Server) rememberResponse(p *responses.Prepared, result *responses.Result) {
+	if !p.Store {
+		return
+	}
+	messages := make([]any, 0, len(p.Messages)+1)
+	messages = append(messages, p.Messages...)
+	messages = append(messages, result.Assistant)
+	s.responses.Put(result.ID, result.Body, messages, p.Input)
+}
+
+// previousMessages resolves previous_response_id onto stored chat history.
+func (s *Server) previousMessages(fields map[string]any) ([]any, *httpx.Error) {
+	id := stringField(fields, "previous_response_id")
+	if id == "" {
+		return nil, nil
+	}
+	entry, ok := s.responses.Get(id)
+	if !ok {
+		return nil, httpx.BadRequest(fmt.Sprintf("previous response '%s' not found or expired", id))
+	}
+	return entry.Messages, nil
+}
+
+// getResponse returns a stored response.
+func (s *Server) getResponse(w http.ResponseWriter, r *http.Request) {
+	if _, authErr := s.resolveIdentity(r); authErr != nil {
+		authErr.Write(w)
+		return
+	}
+	entry, ok := s.responses.Get(r.PathValue("id"))
+	if !ok {
+		httpx.NotFound("response not found or expired").Write(w)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(entry.Response)
+}
+
+// deleteResponse removes a stored response, matching the Responses API's
+// deletion envelope.
+func (s *Server) deleteResponse(w http.ResponseWriter, r *http.Request) {
+	if _, authErr := s.resolveIdentity(r); authErr != nil {
+		authErr.Write(w)
+		return
+	}
+	id := r.PathValue("id")
+	if !s.responses.Delete(id) {
+		httpx.NotFound("response not found or expired").Write(w)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"id": id, "object": "response.deleted", "deleted": true})
+}
+
+// listInputItems serves GET /v1/responses/{id}/input_items.
+func (s *Server) listInputItems(w http.ResponseWriter, r *http.Request) {
+	if _, authErr := s.resolveIdentity(r); authErr != nil {
+		authErr.Write(w)
+		return
+	}
+	entry, ok := s.responses.Get(r.PathValue("id"))
+	if !ok {
+		httpx.NotFound("response not found or expired").Write(w)
+		return
+	}
+
+	items := make([]any, len(entry.Input))
+	copy(items, entry.Input)
+	query := r.URL.Query()
+	if query.Get("order") == "desc" {
+		for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+			items[i], items[j] = items[j], items[i]
+		}
+	}
+	limit := 20
+	if v, err := strconv.Atoi(query.Get("limit")); err == nil && v > 0 {
+		limit = min(v, 100)
+	}
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"object":   "list",
+		"data":     items,
+		"first_id": itemID(items, 0),
+		"last_id":  itemID(items, len(items)-1),
+		"has_more": hasMore,
+	})
+}
+
+func itemID(items []any, index int) any {
+	if index < 0 || index >= len(items) {
+		return nil
+	}
+	if item, ok := items[index].(map[string]any); ok {
+		return item["id"]
+	}
+	return nil
+}
+
+// inputTokens serves POST /v1/responses/input_tokens. It uses the proxy's
+// preflight estimator rather than a provider-side tokenizer: close enough for
+// budgeting, and it works for every upstream without another round trip.
+func (s *Server) inputTokens(w http.ResponseWriter, r *http.Request) {
+	if _, authErr := s.resolveIdentity(r); authErr != nil {
+		authErr.Write(w)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxBodyBytes)
+	body, err := readBody(r)
+	if err != nil {
+		httpx.BadRequest("could not read request body").Write(w)
+		return
+	}
+	if authErr := s.verifyHMAC(r, body); authErr != nil {
+		authErr.Write(w)
+		return
+	}
+	fields, ok := decodeMap(body)
+	if !ok {
+		httpx.BadRequest("invalid JSON body").Write(w)
+		return
+	}
+	previous, apiErr := s.previousMessages(fields)
+	if apiErr != nil {
+		apiErr.Write(w)
+		return
+	}
+	prepared, apiErr := responses.Prepare(fields, previous)
+	if apiErr != nil {
+		apiErr.Write(w)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"object":       "response.input_tokens",
+		"input_tokens": proxy.EstimateBodyTokens(prepared.Chat),
+	})
 }
 
 // hopHeaders are response headers the proxy must not forward. Adapters rewrite
@@ -254,6 +571,11 @@ func copyResponseHeaders(dst, src http.Header) {
 // reject an unauthenticated caller without buffering anything.
 func (s *Server) resolveIdentity(r *http.Request) (*auth.Identity, *httpx.Error) {
 	raw := auth.ExtractBearer(r.Header.Get("Authorization"))
+	if raw == "" {
+		// Anthropic clients send their key in x-api-key rather than a bearer
+		// header; the same static key set validates either transport.
+		raw = strings.TrimSpace(r.Header.Get("x-api-key"))
+	}
 	if raw == "" {
 		return nil, httpx.Unauthorized("missing or invalid Authorization header")
 	}

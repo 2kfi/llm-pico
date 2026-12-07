@@ -573,13 +573,16 @@ type geminiResponse struct {
 // toOpenAI renders a generateContent reply as an OpenAI chat completion.
 // Only the first candidate is surfaced: OpenAI's default shape is one choice.
 func (g *geminiResponse) toOpenAI(model string) map[string]any {
-	var content strings.Builder
+	var content, reasoning strings.Builder
 	var finish string
 	var calls []map[string]any
 	if len(g.Candidates) > 0 {
 		finish = g.Candidates[0].FinishReason
 		for _, p := range g.Candidates[0].Content.Parts {
 			if p.Thought {
+				// Thinking stays out of the answer but is surfaced on its own
+				// field so callers (and the Responses API translator) can see it.
+				reasoning.WriteString(p.Text)
 				continue
 			}
 			content.WriteString(p.Text)
@@ -590,6 +593,9 @@ func (g *geminiResponse) toOpenAI(model string) map[string]any {
 		}
 	}
 	message := map[string]any{"role": "assistant", "content": content.String()}
+	if reasoning.Len() > 0 {
+		message["reasoning_content"] = reasoning.String()
+	}
 	if len(calls) > 0 {
 		message["tool_calls"] = calls
 		if content.Len() == 0 {
@@ -759,16 +765,17 @@ type geminiStream struct {
 	finished bool
 }
 
-// geminiChunkParts extracts candidate 0's text, finish reason and function
-// calls from one streamed generateContent payload.
-func geminiChunkParts(decoded geminiResponse) (string, string, []*geminiFunctionCall) {
-	var text strings.Builder
+// geminiChunkParts extracts candidate 0's text, reasoning summary, finish
+// reason and function calls from one streamed generateContent payload.
+func geminiChunkParts(decoded geminiResponse) (string, string, string, []*geminiFunctionCall) {
+	var text, reasoning strings.Builder
 	var finish string
 	var calls []*geminiFunctionCall
 	if len(decoded.Candidates) > 0 {
 		finish = decoded.Candidates[0].FinishReason
 		for _, p := range decoded.Candidates[0].Content.Parts {
 			if p.Thought {
+				reasoning.WriteString(p.Text)
 				continue
 			}
 			text.WriteString(p.Text)
@@ -778,18 +785,22 @@ func geminiChunkParts(decoded geminiResponse) (string, string, []*geminiFunction
 			}
 		}
 	}
-	return text.String(), finish, calls
+	return text.String(), reasoning.String(), finish, calls
 }
 
 // streamChunkPayload builds an OpenAI chat.completion.chunk body out of a text
-// delta, tool calls and/or a finish reason, mapping Gemini's finish vocabulary.
-// startIndex is where this batch of tool calls begins in the message, and
-// hadCalls reports whether the message already streamed any tool call.
-func streamChunkPayload(model string, text string, finish string, calls []*geminiFunctionCall, startIndex int, hadCalls bool) ([]byte, bool) {
-	if text == "" && finish == "" && len(calls) == 0 {
+// delta, reasoning summary, tool calls and/or a finish reason, mapping Gemini's
+// finish vocabulary. startIndex is where this batch of tool calls begins in the
+// message, and hadCalls reports whether the message already streamed any tool
+// call.
+func streamChunkPayload(model, text, reasoning, finish string, calls []*geminiFunctionCall, startIndex int, hadCalls bool) ([]byte, bool) {
+	if text == "" && reasoning == "" && finish == "" && len(calls) == 0 {
 		return nil, false
 	}
 	delta := map[string]any{}
+	if reasoning != "" {
+		delta["reasoning_content"] = reasoning
+	}
 	if text != "" {
 		delta["content"] = text
 	}
@@ -854,7 +865,7 @@ func (s *geminiStream) Next() (*Chunk, error) {
 		}
 
 		out := &Chunk{}
-		text, finish, calls := geminiChunkParts(decoded)
+		text, reasoning, finish, calls := geminiChunkParts(decoded)
 		out.Usage = nil
 		if meta := decoded.UsageMetadata; meta.PromptTokenCount > 0 || meta.CandidatesTokenCount > 0 || meta.ThoughtsTokenCount > 0 || meta.TotalTokenCount > 0 {
 			completion := meta.CandidatesTokenCount + meta.ThoughtsTokenCount
@@ -872,7 +883,7 @@ func (s *geminiStream) Next() (*Chunk, error) {
 		// Forward every finish reason, including STOP, so clients see a
 		// complete OpenAI-style termination signal before [DONE].
 		hadCalls := s.sawToolCalls || len(calls) > 0
-		if data, ok := streamChunkPayload(s.model, text, finish, calls, s.toolIndex, hadCalls); ok {
+		if data, ok := streamChunkPayload(s.model, text, reasoning, finish, calls, s.toolIndex, hadCalls); ok {
 			out.Data = data
 			if len(calls) > 0 {
 				s.sawToolCalls = true

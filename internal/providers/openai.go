@@ -235,7 +235,11 @@ func (a *OpenAIAdapter) Transcribe(ctx context.Context, req Request, audio Audio
 	headers := map[string]string{"Content-Type": mw.FormDataContentType()}
 	a.authHeaders(req.APIKey, headers)
 
-	httpReq, err := a.client.BuildRequest(ctx, "POST", joinURL(a.endpoint(req), "audio/transcriptions"), strings.NewReader(buf.String()), headers)
+	path := req.AudioPath
+	if path == "" {
+		path = "audio/transcriptions"
+	}
+	httpReq, err := a.client.BuildRequest(ctx, "POST", joinURL(a.endpoint(req), path), strings.NewReader(buf.String()), headers)
 	if err != nil {
 		return nil, err
 	}

@@ -30,10 +30,13 @@ import (
 type RouteType string
 
 const (
-	RouteChat       RouteType = "chat"
-	RouteEmbeddings RouteType = "embeddings"
-	RouteSTT        RouteType = "stt"
-	RouteTTS        RouteType = "tts"
+	RouteChat         RouteType = "chat"
+	RouteResponses    RouteType = "responses"
+	RouteMessages     RouteType = "messages"
+	RouteEmbeddings   RouteType = "embeddings"
+	RouteSTT          RouteType = "stt"
+	RouteTranslations RouteType = "translations"
+	RouteTTS          RouteType = "tts"
 )
 
 // Service is the request-handling core. One instance serves the process.
@@ -256,7 +259,7 @@ func (s *Service) Dispatch(ctx context.Context, in DispatchInput) (*http.Respons
 // request through the slot that can take it rather than rejecting it on
 // whichever slot was tried first.
 func mediaSlots(slots []config.ModelEntry, in DispatchInput) ([]config.ModelEntry, error) {
-	if in.RouteType != RouteChat {
+	if in.RouteType != RouteChat && in.RouteType != RouteResponses && in.RouteType != RouteMessages {
 		return slots, nil
 	}
 	image, audio, video := providers.HasMediaInput(in.Body)
@@ -314,7 +317,7 @@ func kindOf(rt RouteType) config.Kind {
 	switch rt {
 	case RouteEmbeddings:
 		return config.KindEmbeddings
-	case RouteSTT:
+	case RouteSTT, RouteTranslations:
 		return config.KindSTT
 	case RouteTTS:
 		return config.KindTTS
@@ -666,9 +669,12 @@ func (s *Service) call(
 	case RouteEmbeddings:
 		resp, err = adapter.Embeddings(ctx, req)
 		u = &callUsage{}
-	case RouteSTT:
+	case RouteSTT, RouteTranslations:
 		if in.Audio == nil {
 			return nil, nil, httpx.BadRequest("field 'file' is required")
+		}
+		if in.RouteType == RouteTranslations {
+			req.AudioPath = "audio/translations"
 		}
 		resp, err = adapter.Transcribe(ctx, req, *in.Audio)
 		u = &callUsage{TotalTokens: 1}
@@ -688,7 +694,7 @@ func (s *Service) call(
 		return nil, nil, upstreamError(err, target.ProviderSlug, ac.attempts)
 	}
 
-	if in.RouteType == RouteChat {
+	if in.RouteType == RouteChat || in.RouteType == RouteResponses || in.RouteType == RouteMessages {
 		u = bufferedUsage(resp.Body)
 	}
 	u.Latency = time.Since(start)

@@ -53,6 +53,9 @@ type Request struct {
 	MaxOutput int
 	// NoCache disables an adapter's default prompt-cache injection.
 	NoCache bool
+	// AudioPath selects the STT sub-path, "audio/transcriptions" (the
+	// default) or "audio/translations".
+	AudioPath string
 }
 
 // Response is a non-streaming upstream reply.
