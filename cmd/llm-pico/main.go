@@ -12,6 +12,7 @@ import (
 	"github.com/arkan/llm-pico/internal/proxy"
 	"github.com/arkan/llm-pico/internal/ratelimit"
 	"github.com/arkan/llm-pico/internal/server"
+	"github.com/arkan/llm-pico/internal/tui/configui"
 	"github.com/arkan/llm-pico/internal/version"
 	"log/slog"
 	"net/http"
@@ -23,7 +24,26 @@ import (
 	"time"
 )
 
+func runConfig(args []string) {
+	fs := flag.NewFlagSet("config", flag.ExitOnError)
+	configDir := fs.String("config-dir", ".", "directory holding keys.env, provider.yaml and models.yaml")
+	fs.Usage = func() {
+		fmt.Fprintln(fs.Output(), "usage: llm-pico config [--config-dir DIR]")
+		fs.PrintDefaults()
+	}
+	_ = fs.Parse(args)
+	if err := configui.Run(*configDir); err != nil {
+		fmt.Fprintln(os.Stderr, "config:", err)
+		os.Exit(1)
+	}
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "config" {
+		runConfig(os.Args[2:])
+		return
+	}
+
 	var (
 		configDir = flag.String("config-dir", ".", "directory holding keys.env, provider.yaml and models.yaml")
 		initDir   = flag.String("init", "", "write a starter configuration into this directory and exit")
@@ -37,6 +57,7 @@ func main() {
 	flag.Usage = func() {
 		fset := flag.CommandLine
 		fmt.Fprintln(fset.Output(), "usage: llm-pico [flags]")
+		fmt.Fprintln(fset.Output(), "       llm-pico config [--config-dir DIR]")
 		fmt.Fprintln(fset.Output())
 		fset.VisitAll(func(f *flag.Flag) {
 			fmt.Fprintf(fset.Output(), "  --%s %s\n", f.Name, f.Usage)

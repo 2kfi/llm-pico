@@ -184,6 +184,14 @@ a port on generated defaults.
 Flags: `--config-dir` (default `.`), `--init <dir>`, `--host`, `--port`
 (default 4000), `--verbose` (debug logs), `--version`.
 
+Interactive config editor (add providers, pick models from the upstream `/models` endpoint, set limits):
+
+```bash
+./llm-pico config --config-dir .
+```
+
+It writes `provider.yaml`, `models.yaml`, and `keys.env`. A running instance picks up saved changes on `SIGHUP` or restart.
+
 Startup validates and loads all files first, then probes each configured model
 slot in the background: probe failures are logged, never fatal, and retried with
 backoff. `SIGHUP` reloads all config files, swaps the routing table without
