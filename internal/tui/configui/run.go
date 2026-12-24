@@ -645,10 +645,7 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 			Description("Upstream ID: "+upstreamID+"\nThe name your applications send to llm-pico.").
 			Value(&name).
 			Validate(func(s string) error {
-				if strings.TrimSpace(s) == "" {
-					return fmt.Errorf("caller-facing name is required")
-				}
-				return nil
+				return validateModelName(ed, s, oldName)
 			}),
 		huh.NewSelect[string]().
 			Title("Operation type").
@@ -1094,6 +1091,19 @@ func maskSecret(value string) string {
 		return "••••"
 	}
 	return "••••••••" + value[len(value)-4:]
+}
+
+func validateModelName(ed *config.Editable, candidate, editingName string) error {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" {
+		return fmt.Errorf("caller-facing name is required")
+	}
+	for _, existing := range ed.Models {
+		if existing.Name == candidate && existing.Name != editingName {
+			return fmt.Errorf("model name %q is already in use", candidate)
+		}
+	}
+	return nil
 }
 
 func modelConfiguredForProvider(ed *config.Editable, upstreamID, provider string) bool {
