@@ -268,11 +268,8 @@ func (e *Editable) SaveKeys() error {
 		return fmt.Errorf("keys.env: %w", err)
 	}
 	content := renderKeysEnv(existing, e.ProxyKeys, e.Keys, e.DeletedKeys)
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := writeAtomic(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write keys.env: %w", err)
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("secure keys.env permissions: %w", err)
 	}
 	return nil
 }
@@ -282,7 +279,7 @@ func (e *Editable) SaveProviders() error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(e.Dir, "provider.yaml"), b, 0o644); err != nil {
+	if err := writeAtomic(filepath.Join(e.Dir, "provider.yaml"), b, 0o644); err != nil {
 		return fmt.Errorf("write provider.yaml: %w", err)
 	}
 	return nil
@@ -293,7 +290,7 @@ func (e *Editable) SaveModels() error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(e.Dir, "models.yaml"), b, 0o644); err != nil {
+	if err := writeAtomic(filepath.Join(e.Dir, "models.yaml"), b, 0o644); err != nil {
 		return fmt.Errorf("write models.yaml: %w", err)
 	}
 	return nil
@@ -547,6 +544,30 @@ func marshalModels(models []ModelDef) ([]byte, error) {
 	}
 	doc := &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}
 	return yaml.Marshal(doc)
+}
+
+// writeAtomic stages each file beside its destination and replaces it only
+// after the complete contents have been written and synced.
+func writeAtomic(path string, content []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil { return err }
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(content); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil { return err }
+	return os.Rename(tmpPath, path)
 }
 
 func addScalar(m *yaml.Node, key, value string) {

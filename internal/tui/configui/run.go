@@ -684,19 +684,19 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 	} else {
 		vision, audio, video := classification.Vision, classification.AudioInput, classification.Video
 		tools, reasoning, thinking := false, classification.Reasoning, classification.Thinking
-		if found && m.MediaSet {
-			vision = containsFold(m.Media, "image") || containsFold(m.Media, "images")
-			audio = containsFold(m.Media, "audio")
-			video = containsFold(m.Media, "video")
-		}
-		if found && m.Tools != nil {
-			tools = *m.Tools
-		}
-		if found && m.Reasoning != nil {
-			reasoning = *m.Reasoning
-		}
-		if found && m.Thinking != nil {
-			thinking = *m.Thinking
+		if found {
+			if m.MediaSet {
+				vision = containsFold(m.Media, "image") || containsFold(m.Media, "images")
+				audio = containsFold(m.Media, "audio")
+				video = containsFold(m.Media, "video")
+			} else {
+				// An omitted media list means the old runtime default: allow
+				// every media type the selected adapter can translate.
+				vision, audio, video = true, true, true
+			}
+			if m.Tools != nil { tools = *m.Tools } else { tools = true }
+			if m.Reasoning != nil { reasoning = *m.Reasoning } else { reasoning = true }
+			if m.Thinking != nil { thinking = *m.Thinking } else { thinking = false }
 		}
 		caps := huh.NewForm(huh.NewGroup(
 			huh.NewNote().
