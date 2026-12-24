@@ -14,7 +14,6 @@ import (
 	"github.com/arkan/llm-pico/internal/modelcatalog"
 	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/huh"
-	charmterm "github.com/charmbracelet/x/term"
 )
 
 var (
@@ -170,7 +169,6 @@ func providersSection(ed *config.Editable) (bool, error) {
 				Title("Providers & API Keys").
 				Description("Type to search providers. Enter opens the selected adapter; keys are managed inside each provider.").
 				Options(options...).
-				Height(listViewportHeight()).
 				Filtering(true).
 				Value(&choice),
 		))
@@ -273,7 +271,6 @@ func providerDetail(ed *config.Editable, name string) (bool, error) {
 				Title("Provider API keys").
 				Description("Type to search API keys. Enter opens a key to replace or unlink; add as many as you need.").
 				Options(options...).
-				Height(listViewportHeight()).
 				Filtering(true).
 				Value(&choice),
 		))
@@ -502,7 +499,6 @@ func modelsSection(ed *config.Editable) (bool, error) {
 			huh.NewSelect[string]().Title("Provider").
 				Description("Type to search providers; Enter opens the selected provider.").
 				Options(options...).
-				Height(listViewportHeight()).
 				Filtering(true).Value(&choice),
 		))
 		if err := form.Run(); err != nil {
@@ -580,7 +576,6 @@ func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, erro
 			Title("Models from " + p.Name).
 			Description("Type to filter; Enter leaves search. Space toggles selection; Enter confirms. Esc goes back. Ctrl+U clears the filter. Models marked [configured] can be selected again to edit their settings.").
 			Options(options...).
-			Height(listViewportHeight()).
 			Filtering(true).
 			Limit(50).
 			Value(&selected),
@@ -879,7 +874,6 @@ func manageModels(ed *config.Editable) (bool, error) {
 				Title("Configured models").
 				Description("Type to search configured models.").
 				Options(options...).
-				Height(listViewportHeight()).
 				Filtering(true).
 				Value(&choice),
 		))
@@ -959,7 +953,7 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 			huh.NewNote().
 				Title("Client Access Keys").
 				Description("These are PROXY_KEYS: credentials used by applications calling llm-pico. They are separate from upstream provider API keys."),
-			huh.NewSelect[string]().Title("Access keys").Options(options...).Height(listViewportHeight()).Value(&choice),
+			huh.NewSelect[string]().Title("Access keys").Options(options...).Value(&choice),
 		))
 		if err := form.Run(); err != nil {
 			return changed, ErrCanceled
@@ -1049,34 +1043,6 @@ func configKeyMap() *huh.KeyMap {
 		key.WithDisabled(),
 	)
 	return keymap
-}
-
-// listViewportHeight reserves space for titles, descriptions, help and
-// terminal margins, then caps the visible list. Huh also receives terminal
-// resize events and clips the form when the window becomes smaller.
-func listViewportHeight() int {
-	_, rows, err := charmterm.GetSize(os.Stderr.Fd())
-	if err != nil || rows <= 0 {
-		_, rows, err = charmterm.GetSize(os.Stdout.Fd())
-	}
-	if err != nil || rows <= 0 {
-		rows = 24
-	}
-	return listViewportHeightForRows(rows)
-}
-
-func listViewportHeightForRows(rows int) int {
-	if rows <= 0 {
-		rows = 24
-	}
-	height := rows - 8
-	if height < 2 {
-		height = 2
-	}
-	if height > 24 {
-		height = 24
-	}
-	return height
 }
 
 // clearTerminal clears the display once before the first TUI view. It uses
