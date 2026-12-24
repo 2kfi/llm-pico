@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -13,706 +15,996 @@ import (
 	"github.com/charmbracelet/huh"
 )
 
-var ErrCanceled = errors.New("canceled")
+var (
+	ErrCanceled    = errors.New("canceled")
+	keyNameRE      = regexp.MustCompile("^[A-Z][A-Z0-9_]*_KEY$")
+	providerNameRE = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]*$")
+)
 
-// Run opens the interactive config editor for dir.
+// Run opens the configuration manager. It intentionally never calls the
+// proxy server startup path: this command only edits local configuration.
 func Run(dir string) error {
+	if dir == "" {
+		dir = "."
+	}
+	dir = filepath.Clean(dir)
 	ed, err := config.LoadEditable(dir)
 	if err != nil {
 		return err
 	}
 	if len(ed.ProxyKeys) == 0 {
-		k, err := config.GenerateProxyKey()
+		key, err := config.GenerateProxyKey()
 		if err != nil {
 			return err
 		}
-		ed.ProxyKeys = []string{k}
-		fmt.Fprintln(os.Stderr, "no PROXY_KEYS found; generated one:", k)
+		ed.ProxyKeys = []string{key}
+		fmt.Fprintln(os.Stderr, "Generated initial client access key (copy it before exiting):")
+		fmt.Fprintln(os.Stderr, key)
 	}
+
+	dirty := false
 	for {
-		action, err := mainMenu(ed)
+		action, err := mainMenu(ed, dirty)
 		if err != nil {
 			if errors.Is(err, ErrCanceled) {
+				if dirty && confirm("Save unsaved configuration changes before exiting?") {
+					if err := save(ed); err != nil {
+						fmt.Fprintln(os.Stderr, "cannot save:", err)
+						pressEnter()
+					}
+				}
 				return nil
 			}
 			return err
 		}
-		switch action.kind {
-		case "quit":
-			return nil
-		case "add-provider":
-			if err := addProvider(ed); err != nil && !errors.Is(err, ErrCanceled) {
-				return err
-			}
-		case "provider":
-			if err := providerMenu(ed, action.name); err != nil && !errors.Is(err, ErrCanceled) {
-				return err
-			}
-		}
-	}
-}
 
-type menuAction struct {
-	kind string
-	name string
-}
-
-func mainMenu(ed *config.Editable) (menuAction, error) {
-	var choice string
-	options := []huh.Option[string]{
-		huh.NewOption("+ Add provider", "__add__"),
-	}
-	for _, p := range ed.Providers {
-		label := fmt.Sprintf("%s  (%s)", p.Name, p.Adapter)
-		if p.BaseURL != "" {
-			label += "  " + p.BaseURL
-		}
-		options = append(options, huh.NewOption(label, "p:"+p.Name))
-	}
-	options = append(options, huh.NewOption("Save & quit", "__quit__"))
-
-	form := huh.NewForm(huh.NewGroup(
-		huh.NewSelect[string]().
-			Title("llm-pico config").
-			Description(fmt.Sprintf("Config dir: %s   Providers: %d   Models: %d", ed.Dir, len(ed.Providers), len(ed.Models))).
-			Options(options...).
-			Value(&choice),
-	))
-	if err := form.Run(); err != nil {
-		return menuAction{}, ErrCanceled
-	}
-	switch choice {
-	case "__add__":
-		return menuAction{kind: "add-provider"}, nil
-	case "__quit__":
-		if err := ed.Validate(); err != nil {
-			if !confirm(fmt.Sprintf("Config has errors:\n%v\n\nSave anyway?", err)) {
-				return mainMenu(ed)
-			}
-		}
-		if err := ed.Save(); err != nil {
-			return menuAction{}, err
-		}
-		fmt.Fprintln(os.Stderr, "saved. send SIGHUP to a running llm-pico to reload, or restart it.")
-		return menuAction{kind: "quit"}, nil
-	default:
-		if strings.HasPrefix(choice, "p:") {
-			return menuAction{kind: "provider", name: strings.TrimPrefix(choice, "p:")}, nil
-		}
-	}
-	return menuAction{kind: "quit"}, nil
-}
-
-func addProvider(ed *config.Editable) error {
-	name := ""
-	adapter := "openai"
-	baseURL := ""
-	keyName := ""
-	keyValue := ""
-
-	form := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("Provider name").Description("Slot name used in models.yaml (e.g. openai-1, my-relay)").Value(&name).
-			Validate(func(s string) error {
-				s = strings.TrimSpace(s)
-				if s == "" {
-					return fmt.Errorf("name is required")
-				}
-				if strings.ContainsAny(s, " \t") {
-					return fmt.Errorf("name must not contain spaces")
-				}
-				return nil
-			}),
-		huh.NewSelect[string]().Title("Adapter type").Options(
-			huh.NewOption("openai", "openai"),
-			huh.NewOption("anthropic", "anthropic"),
-			huh.NewOption("gemini", "gemini"),
-			huh.NewOption("openai-compat (any OpenAI-compatible endpoint)", "openai-compat"),
-		).Value(&adapter),
-		huh.NewInput().Title("Base URL").Description("Optional for openai/anthropic/gemini; required for openai-compat").Value(&baseURL),
-		huh.NewInput().Title("Key name").Description("Env key name in keys.env (e.g. OPENAI_1_KEY)").Value(&keyName),
-		huh.NewInput().Title("Key value").Description("The upstream API key value (stored in keys.env)").EchoMode(huh.EchoModePassword).Value(&keyValue),
-	))
-	if err := form.Run(); err != nil {
-		return ErrCanceled
-	}
-	name = strings.TrimSpace(name)
-	adapter = strings.TrimSpace(adapter)
-	baseURL = strings.TrimSpace(baseURL)
-	keyName = strings.TrimSpace(keyName)
-	if keyName == "" {
-		keyName = defaultKeyName(name)
-	}
-	keyValue = strings.TrimSpace(keyValue)
-
-	if adapter == "openai-compat" && baseURL == "" {
-		return fmt.Errorf("openai-compat requires a base URL")
-	}
-	if _, exists := ed.Provider(name); exists {
-		return fmt.Errorf("provider %q already exists", name)
-	}
-	if keyValue == "" {
-		return fmt.Errorf("key value is required for a new provider")
-	}
-
-	ed.UpsertProvider(config.ProviderDef{Name: name, Adapter: adapter, BaseURL: baseURL, Keys: []string{keyName}})
-	ed.SetKey(keyName, keyValue)
-	fmt.Fprintf(os.Stderr, "added provider %s\n", name)
-	return nil
-}
-
-func defaultKeyName(providerName string) string {
-	s := strings.ToUpper(providerName)
-	s = strings.NewReplacer("-", "_", ".", "_", "/", "_", " ", "_").Replace(s)
-	if !strings.HasSuffix(s, "_KEY") {
-		s += "_KEY"
-	}
-	return s
-}
-
-func providerMenu(ed *config.Editable, name string) error {
-	for {
-		p, ok := ed.Provider(name)
-		if !ok {
-			return nil
-		}
-		models := ed.ModelsForProvider(name)
-		var choice string
-		options := []huh.Option[string]{
-			huh.NewOption("Load models from /models endpoint (pick & add)", "fetch"),
-			huh.NewOption("Add model manually", "manual"),
-			huh.NewOption(fmt.Sprintf("View/edit models for this provider (%d)", len(models)), "models"),
-			huh.NewOption("Edit provider", "edit"),
-			huh.NewOption("Delete provider", "delete"),
-			huh.NewOption("Back", "back"),
-		}
-		desc := fmt.Sprintf("adapter=%s  base=%s  keys=%s", p.Adapter, valueOr(p.BaseURL, "(default)"), strings.Join(p.Keys, ", "))
-		form := huh.NewForm(huh.NewGroup(
-			huh.NewSelect[string]().Title("Provider: "+p.Name).Description(desc).Options(options...).Value(&choice),
-		))
-		if err := form.Run(); err != nil {
-			return ErrCanceled
-		}
-		switch choice {
-		case "fetch":
-			if err := fetchAndAddModels(ed, p); err != nil && !errors.Is(err, ErrCanceled) {
-				fmt.Fprintln(os.Stderr, "error:", err)
-				pressEnter()
-			}
-		case "manual":
-			if err := addModelManual(ed, p); err != nil && !errors.Is(err, ErrCanceled) {
+		switch action {
+		case "providers":
+			changed, err := providersSection(ed)
+			dirty = dirty || changed
+			if err != nil && !errors.Is(err, ErrCanceled) {
 				fmt.Fprintln(os.Stderr, "error:", err)
 				pressEnter()
 			}
 		case "models":
-			if err := modelsMenu(ed, p); err != nil && !errors.Is(err, ErrCanceled) {
-				return err
-			}
-		case "edit":
-			if err := editProvider(ed, name); err != nil && !errors.Is(err, ErrCanceled) {
+			changed, err := modelsSection(ed)
+			dirty = dirty || changed
+			if err != nil && !errors.Is(err, ErrCanceled) {
 				fmt.Fprintln(os.Stderr, "error:", err)
 				pressEnter()
 			}
-		case "delete":
-			if confirm(fmt.Sprintf("Delete provider %q and keep its models?", name)) {
-				ed.DeleteProvider(name)
-				return nil
+		case "access":
+			changed, err := accessKeysSection(ed)
+			dirty = dirty || changed
+			if err != nil && !errors.Is(err, ErrCanceled) {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				pressEnter()
 			}
-		case "back":
-			return nil
-		}
-	}
-}
-
-func valueOr(v, fallback string) string {
-	if v == "" {
-		return fallback
-	}
-	return v
-}
-
-func fetchAndAddModels(ed *config.Editable, p config.ProviderDef) error {
-	if len(p.Keys) == 0 {
-		return fmt.Errorf("provider has no key configured")
-	}
-	keyName := p.Keys[0]
-	keyValue := ed.Keys[keyName]
-	if keyValue == "" {
-		return fmt.Errorf("key %s has no value in keys.env", keyName)
-	}
-
-	fmt.Fprintf(os.Stderr, "Loading models from %s (%s)...\n", p.Name, p.Adapter)
-	ids, err := modelcatalog.List(context.Background(), p.Adapter, p.BaseURL, keyValue)
-	if err != nil {
-		// Don't block - let user enter manually.
-		fmt.Fprintf(os.Stderr, "Could not load models: %v\n", err)
-		if !confirm("Add a model manually instead?") {
-			return nil
-		}
-		return addModelManual(ed, p)
-	}
-
-	// Pre-unselect models already configured for this provider.
-	already := map[string]bool{}
-	for _, m := range ed.ModelsForProvider(p.Name) {
-		already[m.Model] = true
-		already[m.Name] = true
-	}
-
-	var selected []string
-	options := make([]huh.Option[string], 0, len(ids))
-	for _, id := range ids {
-		label := id
-		if already[id] {
-			label += " (already configured)"
-		}
-		options = append(options, huh.NewOption(label, id))
-	}
-
-	form := huh.NewForm(huh.NewGroup(
-		huh.NewMultiSelect[string]().
-			Title(fmt.Sprintf("Models from %s", p.Name)).
-			Description("Space to select, enter to confirm. Pick the models you want to add.").
-			Options(options...).
-			Limit(20).
-			Value(&selected),
-	))
-	if err := form.Run(); err != nil {
-		return ErrCanceled
-	}
-	if len(selected) == 0 {
-		return nil
-	}
-
-	for _, id := range selected {
-		fmt.Fprintf(os.Stderr, "\nConfiguring %s\n", id)
-		if err := configureModel(ed, p, id); err != nil {
-			if errors.Is(err, ErrCanceled) {
-				if !confirm("Stop adding remaining models?") {
+		case "save":
+			if err := save(ed); err != nil {
+				fmt.Fprintln(os.Stderr, "cannot save:", err)
+				pressEnter()
+			} else {
+				dirty = false
+				fmt.Fprintln(os.Stderr, "configuration saved.")
+				pressEnter()
+			}
+		case "exit":
+			if dirty {
+				if confirm("Save unsaved configuration changes before exiting?") {
+					if err := save(ed); err != nil {
+						fmt.Fprintln(os.Stderr, "cannot save:", err)
+						pressEnter()
+						continue
+					}
+				} else if !confirm("Discard unsaved changes and exit?") {
 					continue
 				}
-				return nil
 			}
-			return err
+			return nil
 		}
 	}
-	return nil
 }
 
-func addModelManual(ed *config.Editable, p config.ProviderDef) error {
-	return configureModel(ed, p, "")
-}
-
-func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string) error {
-	name := upstreamID
-	upstream := upstreamID
-	kind := "chat"
-
-	// If model already exists, default to editing/merging.
-	if upstreamID != "" {
-		for _, m := range ed.Models {
-			if m.Name == upstreamID || m.Model == upstreamID {
-				name = m.Name
-				if m.Model != "" {
-					upstream = m.Model
-				}
-				kind = string(m.Kind)
-				break
-			}
-		}
+func mainMenu(ed *config.Editable, dirty bool) (string, error) {
+	var choice string
+	status := "All changes saved"
+	if dirty {
+		status = "Unsaved changes"
 	}
-
 	form := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("Model name (caller-facing)").Description("The name clients use in the 'model' field").Value(&name).
+		huh.NewNote().
+			Title("llm-pico").
+			Description("Configuration Manager\nManage providers, models and access keys.\nConfiguration mode never starts the proxy server."),
+		huh.NewSelect[string]().
+			Title("Main Menu").
+			Description(fmt.Sprintf("Config: %s  |  Providers: %d  |  Models: %d  |  %s",
+				ed.Dir, len(ed.Providers), len(ed.Models), status)).
+			Options(
+				huh.NewOption("Providers (adapters) & API keys", "providers"),
+				huh.NewOption("Models", "models"),
+				huh.NewOption("Client access keys", "access"),
+				huh.NewOption("Save configuration", "save"),
+				huh.NewOption("Exit", "exit"),
+			).
+			Value(&choice),
+	))
+	if err := form.Run(); err != nil {
+		return "", ErrCanceled
+	}
+	return choice, nil
+}
+
+func save(ed *config.Editable) error {
+	if err := ed.Validate(); err != nil {
+		return fmt.Errorf("configuration validation failed: %w", err)
+	}
+	return ed.Save()
+}
+
+// --- Providers and upstream API keys -----------------------------------------
+
+func providersSection(ed *config.Editable) (bool, error) {
+	changed := false
+	for {
+		var choice string
+		options := make([]huh.Option[string], 0, len(ed.Providers)+2)
+		for _, p := range ed.Providers {
+			label := fmt.Sprintf("%s  [%s]  %d key(s)", p.Name, p.Adapter, len(p.Keys))
+			if p.BaseURL != "" {
+				label += "  " + p.BaseURL
+			}
+			options = append(options, huh.NewOption(label, "provider:"+p.Name))
+		}
+		options = append(options,
+			huh.NewOption("+ Add provider", "__add__"),
+			huh.NewOption("<- Back", "__back__"),
+		)
+		form := huh.NewForm(huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Providers & API Keys").
+				Description("Manage existing adapters or add another provider. Keys are managed inside each provider.").
+				Options(options...).
+				Value(&choice),
+		))
+		if err := form.Run(); err != nil {
+			return changed, ErrCanceled
+		}
+		switch {
+		case choice == "__back__":
+			return changed, nil
+		case choice == "__add__":
+			didChange, err := addProvider(ed)
+			changed = changed || didChange
+			if err != nil && !errors.Is(err, ErrCanceled) {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				pressEnter()
+			}
+		case strings.HasPrefix(choice, "provider:"):
+			name := strings.TrimPrefix(choice, "provider:")
+			didChange, err := providerDetail(ed, name)
+			changed = changed || didChange
+			if err != nil && !errors.Is(err, ErrCanceled) {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				pressEnter()
+			}
+		}
+	}
+}
+
+func addProvider(ed *config.Editable) (bool, error) {
+	name, adapter, baseURL := "", "openai", ""
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewInput().
+			Title("Provider name").
+			Description("Local slot name, e.g. openai-primary or my-gateway.").
+			Value(&name).
 			Validate(func(s string) error {
-				if strings.TrimSpace(s) == "" {
-					return fmt.Errorf("name is required")
+				s = strings.TrimSpace(s)
+				if !providerNameRE.MatchString(s) {
+					return fmt.Errorf("use letters, numbers, dots, underscores or hyphens")
+				}
+				if _, ok := ed.Provider(s); ok {
+					return fmt.Errorf("provider %q already exists", s)
 				}
 				return nil
 			}),
-		huh.NewInput().Title("Upstream model").Description("Model name sent to the provider; leave same as name if identical").Value(&upstream),
-		huh.NewSelect[string]().Title("Kind").Options(
-			huh.NewOption("chat", "chat"),
-			huh.NewOption("embeddings", "embeddings"),
-			huh.NewOption("tts (text-to-speech)", "tts"),
-			huh.NewOption("stt (speech-to-text)", "stt"),
-		).Value(&kind),
+		huh.NewSelect[string]().
+			Title("Adapter").
+			Options(
+				huh.NewOption("OpenAI", "openai"),
+				huh.NewOption("Anthropic", "anthropic"),
+				huh.NewOption("Gemini", "gemini"),
+				huh.NewOption("OpenAI-compatible API", "openai-compat"),
+			).
+			Value(&adapter),
+		huh.NewInput().
+			Title("Base URL").
+			Description("Optional for native adapters; required for OpenAI-compatible APIs.").
+			Value(&baseURL),
 	))
 	if err := form.Run(); err != nil {
-		return ErrCanceled
+		return false, ErrCanceled
 	}
-	name = strings.TrimSpace(name)
-	upstream = strings.TrimSpace(upstream)
-	if upstream == name {
-		upstream = "" // omit when same; loader uses name
+	name, baseURL = strings.TrimSpace(name), strings.TrimSpace(baseURL)
+	if adapter == "openai-compat" && baseURL == "" {
+		return false, fmt.Errorf("OpenAI-compatible providers require a base URL")
 	}
-
-	m := config.ModelDef{Name: name, Kind: config.Kind(kind), Model: upstream}
-	// Preserve existing fields if reconfiguring.
-	for _, existing := range ed.Models {
-		if existing.Name == name {
-			m = existing
-			m.Kind = config.Kind(kind)
-			m.Model = upstream
-			break
-		}
-	}
-	// Ensure provider is attached.
-	hasProvider := false
-	for _, pp := range m.Providers {
-		if pp == p.Name {
-			hasProvider = true
-			break
-		}
-	}
-	if !hasProvider {
-		m.Providers = append(m.Providers, p.Name)
-	}
-
-	if err := limitsForm(&m); err != nil {
-		return err
-	}
-
-	ed.UpsertModel(m)
-	fmt.Fprintf(os.Stderr, "saved model %s -> provider %s\n", m.Name, p.Name)
-	return nil
+	// Provider creation is intentionally independent of credentials.
+	ed.UpsertProvider(config.ProviderDef{Name: name, Adapter: adapter, BaseURL: baseURL})
+	fmt.Fprintf(os.Stderr, "created provider %s; add its API keys from the provider screen\n", name)
+	return true, nil
 }
 
-func limitsForm(m *config.ModelDef) error {
-	ctx := intStr(m.Ctx)
-	dims := intStr(m.Dims)
-	rpm := intStr(m.RPM)
-	rpd := intStr(m.RPD)
-	tpm := intStr(m.TPM)
-	tpd := intStr(m.TPD)
-	cpm := intStr(m.CPM)
-	cpd := intStr(m.CPD)
-	audioSec := intStr(m.AudioSec)
-	audioMin := intStr(m.AudioMin)
-	maxOut := intStr(m.MaxOutput)
-
-	var fields []huh.Field
-	fields = append(fields, huh.NewNote().
-		Title("Limits for "+m.Name).
-		Description("Leave blank to skip a limit. Numbers only."))
-
-	switch m.Kind {
-	case config.KindChat:
-		fields = append(fields,
-			huh.NewInput().Title("ctx (context window)").Value(&ctx).Validate(validOptionalInt),
-			huh.NewInput().Title("rpm (requests/min)").Value(&rpm).Validate(validOptionalInt),
-			huh.NewInput().Title("rpd (requests/day)").Value(&rpd).Validate(validOptionalInt),
-			huh.NewInput().Title("tpm (tokens/min)").Value(&tpm).Validate(validOptionalInt),
-			huh.NewInput().Title("tpd (tokens/day)").Value(&tpd).Validate(validOptionalInt),
-			huh.NewInput().Title("max-output (optional)").Value(&maxOut).Validate(validOptionalInt),
-		)
-	case config.KindEmbeddings:
-		fields = append(fields,
-			huh.NewInput().Title("dims (embedding dimensions)").Value(&dims).Validate(validOptionalInt),
-			huh.NewInput().Title("rpm (requests/min)").Value(&rpm).Validate(validOptionalInt),
-			huh.NewInput().Title("rpd (requests/day)").Value(&rpd).Validate(validOptionalInt),
-			huh.NewInput().Title("tpm (tokens/min)").Value(&tpm).Validate(validOptionalInt),
-			huh.NewInput().Title("tpd (tokens/day)").Value(&tpd).Validate(validOptionalInt),
-		)
-	case config.KindTTS:
-		fields = append(fields,
-			huh.NewInput().Title("rpm (requests/min)").Value(&rpm).Validate(validOptionalInt),
-			huh.NewInput().Title("rpd (requests/day)").Value(&rpd).Validate(validOptionalInt),
-			huh.NewInput().Title("cpm (chars/min)").Value(&cpm).Validate(validOptionalInt),
-			huh.NewInput().Title("cpd (chars/day)").Value(&cpd).Validate(validOptionalInt),
-			huh.NewInput().Title("daily-audio-sec").Value(&audioSec).Validate(validOptionalInt),
-		)
-	case config.KindSTT:
-		fields = append(fields,
-			huh.NewInput().Title("rpm (requests/min)").Value(&rpm).Validate(validOptionalInt),
-			huh.NewInput().Title("rpd (requests/day)").Value(&rpd).Validate(validOptionalInt),
-			huh.NewInput().Title("daily-audio-sec").Value(&audioSec).Validate(validOptionalInt),
-			huh.NewInput().Title("audio-min (minutes/day)").Value(&audioMin).Validate(validOptionalInt),
-		)
-	}
-
-	form := huh.NewForm(huh.NewGroup(fields...))
-	if err := form.Run(); err != nil {
-		return ErrCanceled
-	}
-
-	var err error
-	if m.Ctx, err = parseOptionalInt(ctx); err != nil {
-		return err
-	}
-	if m.Dims, err = parseOptionalInt(dims); err != nil {
-		return err
-	}
-	if m.RPM, err = parseOptionalInt(rpm); err != nil {
-		return err
-	}
-	if m.RPD, err = parseOptionalInt(rpd); err != nil {
-		return err
-	}
-	if m.TPM, err = parseOptionalInt(tpm); err != nil {
-		return err
-	}
-	if m.TPD, err = parseOptionalInt(tpd); err != nil {
-		return err
-	}
-	if m.CPM, err = parseOptionalInt(cpm); err != nil {
-		return err
-	}
-	if m.CPD, err = parseOptionalInt(cpd); err != nil {
-		return err
-	}
-	if m.AudioSec, err = parseOptionalInt(audioSec); err != nil {
-		return err
-	}
-	if m.AudioMin, err = parseOptionalInt(audioMin); err != nil {
-		return err
-	}
-	if m.MaxOutput, err = parseOptionalInt(maxOut); err != nil {
-		return err
-	}
-	return nil
-}
-
-func modelsMenu(ed *config.Editable, p config.ProviderDef) error {
+func providerDetail(ed *config.Editable, name string) (bool, error) {
+	changed := false
 	for {
-		models := ed.ModelsForProvider(p.Name)
-		if len(models) == 0 {
-			fmt.Fprintln(os.Stderr, "No models for this provider.")
-			pressEnter()
-			return nil
+		p, ok := ed.Provider(name)
+		if !ok {
+			return changed, nil
 		}
 		var choice string
-		options := make([]huh.Option[string], 0, len(models)+1)
-		for _, m := range models {
-			label := fmt.Sprintf("%s  [%s]", m.Name, m.Kind)
-			if m.Model != "" && m.Model != m.Name {
-				label += "  upstream=" + m.Model
-			}
-			options = append(options, huh.NewOption(label, m.Name))
+		options := make([]huh.Option[string], 0, len(p.Keys)+5)
+		for _, keyName := range p.Keys {
+			options = append(options, huh.NewOption(
+				fmt.Sprintf("%s  %s", keyName, maskSecret(ed.Keys[keyName])),
+				"key:"+keyName,
+			))
 		}
-		options = append(options, huh.NewOption("Back", "__back__"))
+		options = append(options,
+			huh.NewOption("+ Add key", "__add_key__"),
+			huh.NewOption("Edit provider details", "__edit__"),
+			huh.NewOption("Delete provider", "__delete__"),
+			huh.NewOption("<- Back", "__back__"),
+		)
 		form := huh.NewForm(huh.NewGroup(
-			huh.NewSelect[string]().Title("Models for "+p.Name).Options(options...).Value(&choice),
+			huh.NewNote().
+				Title(p.Name).
+				Description(fmt.Sprintf("Adapter: %s\nBase URL: %s\nLinked API keys: %d",
+					p.Adapter, valueOr(p.BaseURL, "(adapter default)"), len(p.Keys))),
+			huh.NewSelect[string]().
+				Title("Provider API keys").
+				Description("Enter a key to replace or unlink it. Add as many keys as you need.").
+				Options(options...).
+				Value(&choice),
 		))
 		if err := form.Run(); err != nil {
-			return ErrCanceled
+			return changed, ErrCanceled
 		}
-		if choice == "__back__" {
-			return nil
-		}
-		if err := editModel(ed, p, choice); err != nil && !errors.Is(err, ErrCanceled) {
-			fmt.Fprintln(os.Stderr, "error:", err)
-			pressEnter()
+		switch {
+		case choice == "__back__":
+			return changed, nil
+		case choice == "__add_key__":
+			didChange, err := addProviderKey(ed, name)
+			changed = changed || didChange
+			if err != nil && !errors.Is(err, ErrCanceled) {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				pressEnter()
+			}
+		case choice == "__edit__":
+			didChange, err := editProvider(ed, name)
+			changed = changed || didChange
+			if err != nil && !errors.Is(err, ErrCanceled) {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				pressEnter()
+			}
+		case choice == "__delete__":
+			if confirm(fmt.Sprintf("Delete provider %q and unlink its models?", name)) {
+				ed.DeleteProviderAndUnlink(name)
+				return true, nil
+			}
+		case strings.HasPrefix(choice, "key:"):
+			didChange, err := providerKeyDetail(ed, name, strings.TrimPrefix(choice, "key:"))
+			changed = changed || didChange
+			if err != nil && !errors.Is(err, ErrCanceled) {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				pressEnter()
+			}
 		}
 	}
 }
 
-func editModel(ed *config.Editable, p config.ProviderDef, modelName string) error {
-	var m config.ModelDef
-	found := false
-	for _, x := range ed.Models {
-		if x.Name == modelName {
-			m = x
-			found = true
-			break
-		}
+func addProviderKey(ed *config.Editable, provider string) (bool, error) {
+	p, ok := ed.Provider(provider)
+	if !ok {
+		return false, fmt.Errorf("provider %q not found", provider)
 	}
-	if !found {
-		return fmt.Errorf("model %q not found", modelName)
-	}
-
-	var action string
+	keyName := defaultKeyName(provider, len(p.Keys)+1)
+	keyValue := ""
 	form := huh.NewForm(huh.NewGroup(
-		huh.NewSelect[string]().Title("Model: "+m.Name).Options(
-			huh.NewOption("Edit limits/settings", "edit"),
-			huh.NewOption("Remove from this provider", "unlink"),
-			huh.NewOption("Delete model entirely", "delete"),
-			huh.NewOption("Back", "back"),
-		).Value(&action),
+		huh.NewInput().
+			Title("Key reference").
+			Description("Environment variable name stored in keys.env.").
+			Value(&keyName).
+			Validate(func(s string) error {
+				s = strings.TrimSpace(s)
+				if !keyNameRE.MatchString(s) {
+					return fmt.Errorf("key reference must be uppercase and end in _KEY")
+				}
+				if _, exists := ed.Keys[s]; exists {
+					return fmt.Errorf("key reference %q already exists", s)
+				}
+				return nil
+			}),
+		huh.NewInput().
+			Title("API key value").
+			Description("Paste the upstream provider key; it is hidden while typing.").
+			EchoMode(huh.EchoModePassword).
+			Value(&keyValue).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return fmt.Errorf("API key value is required")
+				}
+				return nil
+			}),
 	))
 	if err := form.Run(); err != nil {
-		return ErrCanceled
+		return false, ErrCanceled
+	}
+	keyName = strings.TrimSpace(keyName)
+	ed.SetKey(keyName, strings.TrimSpace(keyValue))
+	p.Keys = append(p.Keys, keyName)
+	ed.UpsertProvider(p)
+	fmt.Fprintf(os.Stderr, "added %s to %s\n", keyName, provider)
+	return true, nil
+}
+
+func providerKeyDetail(ed *config.Editable, provider, keyName string) (bool, error) {
+	p, ok := ed.Provider(provider)
+	if !ok {
+		return false, fmt.Errorf("provider %q not found", provider)
+	}
+	value, ok := ed.Keys[keyName]
+	if !ok {
+		return false, fmt.Errorf("key %q not found", keyName)
+	}
+	var action string
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewNote().Title(keyName).Description("Current value: " + maskSecret(value)),
+		huh.NewSelect[string]().
+			Title("Key actions").
+			Options(
+				huh.NewOption("Replace key value", "replace"),
+				huh.NewOption("Unlink / remove key", "remove"),
+				huh.NewOption("<- Back", "back"),
+			).
+			Value(&action),
+	))
+	if err := form.Run(); err != nil {
+		return false, ErrCanceled
 	}
 	switch action {
-	case "edit":
-		// Reuse configureModel flow but keep name fixed.
-		kind := string(m.Kind)
-		upstream := m.Model
-		name := m.Name
-		f2 := huh.NewForm(huh.NewGroup(
-			huh.NewInput().Title("Model name (caller-facing)").Value(&name).
+	case "replace":
+		newValue := ""
+		input := huh.NewForm(huh.NewGroup(
+			huh.NewInput().
+				Title("New API key value").
+				EchoMode(huh.EchoModePassword).
+				Value(&newValue).
 				Validate(func(s string) error {
 					if strings.TrimSpace(s) == "" {
-						return fmt.Errorf("name is required")
+						return fmt.Errorf("API key value is required")
 					}
 					return nil
 				}),
-			huh.NewInput().Title("Upstream model").Description("Leave blank if same as name").Value(&upstream),
-			huh.NewSelect[string]().Title("Kind").Options(
-				huh.NewOption("chat", "chat"),
-				huh.NewOption("embeddings", "embeddings"),
-				huh.NewOption("tts (text-to-speech)", "tts"),
-				huh.NewOption("stt (speech-to-text)", "stt"),
-			).Value(&kind),
 		))
-		if err := f2.Run(); err != nil {
-			return ErrCanceled
+		if err := input.Run(); err != nil {
+			return false, ErrCanceled
 		}
-		m.Name = strings.TrimSpace(name)
-		m.Model = strings.TrimSpace(upstream)
-		if m.Model == m.Name {
-			m.Model = ""
+		ed.SetKey(keyName, strings.TrimSpace(newValue))
+		return true, nil
+	case "remove":
+		if !confirm(fmt.Sprintf("Remove %s from %s?", keyName, provider)) {
+			return false, nil
 		}
-		m.Kind = config.Kind(kind)
-		if err := limitsForm(&m); err != nil {
-			return err
-		}
-		// If name changed, remove old.
-		if m.Name != modelName {
-			ed.DeleteModel(modelName)
-		}
-		ed.UpsertModel(m)
-		fmt.Fprintf(os.Stderr, "updated model %s\n", m.Name)
-	case "unlink":
-		var keep []string
-		for _, pn := range m.Providers {
-			if pn != p.Name {
-				keep = append(keep, pn)
+		kept := make([]string, 0, len(p.Keys))
+		for _, existing := range p.Keys {
+			if existing != keyName {
+				kept = append(kept, existing)
 			}
 		}
-		m.Providers = keep
-		if len(m.Providers) == 0 {
-			if confirm("Model has no providers left. Delete it?") {
-				ed.DeleteModel(m.Name)
-			} else {
-				m.Providers = []string{p.Name}
-				ed.UpsertModel(m)
-			}
-		} else {
-			ed.UpsertModel(m)
-			fmt.Fprintf(os.Stderr, "removed %s from %s\n", p.Name, m.Name)
-		}
-	case "delete":
-		if confirm(fmt.Sprintf("Delete model %q?", m.Name)) {
-			ed.DeleteModel(m.Name)
-		}
+		p.Keys = kept
+		ed.UpsertProvider(p)
+		ed.RemoveKeyIfUnreferenced(keyName)
+		return true, nil
 	}
-	return nil
+	return false, nil
 }
 
-func editProvider(ed *config.Editable, name string) error {
+func editProvider(ed *config.Editable, name string) (bool, error) {
 	p, ok := ed.Provider(name)
 	if !ok {
-		return fmt.Errorf("provider %q not found", name)
+		return false, fmt.Errorf("provider %q not found", name)
 	}
-	adapter := p.Adapter
-	baseURL := p.BaseURL
-	keyName := ""
-	if len(p.Keys) > 0 {
-		keyName = p.Keys[0]
-	}
-	keyValue := ed.Keys[keyName]
-	newName := p.Name
-
+	newName, adapter, baseURL := p.Name, p.Adapter, p.BaseURL
 	form := huh.NewForm(huh.NewGroup(
-		huh.NewInput().Title("Provider name").Value(&newName),
-		huh.NewSelect[string]().Title("Adapter type").Options(
-			huh.NewOption("openai", "openai"),
-			huh.NewOption("anthropic", "anthropic"),
-			huh.NewOption("gemini", "gemini"),
-			huh.NewOption("openai-compat", "openai-compat"),
-		).Value(&adapter),
+		huh.NewInput().
+			Title("Provider name").
+			Value(&newName).
+			Validate(func(s string) error {
+				s = strings.TrimSpace(s)
+				if !providerNameRE.MatchString(s) {
+					return fmt.Errorf("invalid provider name")
+				}
+				if s != name {
+					if _, exists := ed.Provider(s); exists {
+						return fmt.Errorf("provider %q already exists", s)
+					}
+				}
+				return nil
+			}),
+		huh.NewSelect[string]().
+			Title("Adapter").
+			Options(
+				huh.NewOption("OpenAI", "openai"),
+				huh.NewOption("Anthropic", "anthropic"),
+				huh.NewOption("Gemini", "gemini"),
+				huh.NewOption("OpenAI-compatible API", "openai-compat"),
+			).
+			Value(&adapter),
 		huh.NewInput().Title("Base URL").Value(&baseURL),
-		huh.NewInput().Title("Key name").Value(&keyName),
-		huh.NewInput().Title("Key value (leave blank to keep existing)").EchoMode(huh.EchoModePassword).Value(&keyValue),
 	))
 	if err := form.Run(); err != nil {
-		return ErrCanceled
+		return false, ErrCanceled
 	}
-	newName = strings.TrimSpace(newName)
-	adapter = strings.TrimSpace(adapter)
-	baseURL = strings.TrimSpace(baseURL)
-	keyName = strings.TrimSpace(keyName)
-	keyValue = strings.TrimSpace(keyValue)
-	if newName == "" || keyName == "" {
-		return fmt.Errorf("name and key name are required")
-	}
+	newName, baseURL = strings.TrimSpace(newName), strings.TrimSpace(baseURL)
 	if adapter == "openai-compat" && baseURL == "" {
-		return fmt.Errorf("openai-compat requires a base URL")
+		return false, fmt.Errorf("OpenAI-compatible providers require a base URL")
 	}
-	if keyValue == "" {
-		keyValue = ed.Keys[keyName]
+	if newName == name && adapter == p.Adapter && baseURL == p.BaseURL {
+		return false, nil
 	}
-	if keyValue == "" {
-		// try old key name
-		if len(p.Keys) > 0 {
-			keyValue = ed.Keys[p.Keys[0]]
-		}
-	}
-	if keyValue == "" {
-		return fmt.Errorf("key value is required")
-	}
-
-	// Rename references in models if name changed.
+	p.Name, p.Adapter, p.BaseURL = newName, adapter, baseURL
 	if newName != name {
 		ed.DeleteProvider(name)
 		for i := range ed.Models {
-			for j, pn := range ed.Models[i].Providers {
-				if pn == name {
+			for j := range ed.Models[i].Providers {
+				if ed.Models[i].Providers[j] == name {
 					ed.Models[i].Providers[j] = newName
 				}
 			}
 		}
 	}
-	p.Name = newName
-	p.Adapter = adapter
-	p.BaseURL = baseURL
-	p.Keys = []string{keyName}
 	ed.UpsertProvider(p)
-	ed.SetKey(keyName, keyValue)
-	fmt.Fprintf(os.Stderr, "updated provider %s\n", newName)
+	return true, nil
+}
+
+// --- Models and local capability suggestions --------------------------------
+
+func modelsSection(ed *config.Editable) (bool, error) {
+	changed := false
+	for {
+		var choice string
+		options := make([]huh.Option[string], 0, len(ed.Providers)+2)
+		for _, p := range ed.Providers {
+			options = append(options, huh.NewOption(
+				fmt.Sprintf("%s  [%s]  %d key(s)", p.Name, p.Adapter, len(p.Keys)),
+				"discover:"+p.Name,
+			))
+		}
+		options = append(options,
+			huh.NewOption("Manage configured models", "__manage__"),
+			huh.NewOption("<- Back", "__back__"),
+		)
+		form := huh.NewForm(huh.NewGroup(
+			huh.NewNote().
+				Title("Models").
+				Description("Choose a provider to fetch its /models catalog. Capability labels are local suggestions."),
+			huh.NewSelect[string]().Title("Provider").Options(options...).Value(&choice),
+		))
+		if err := form.Run(); err != nil {
+			return changed, ErrCanceled
+		}
+		switch {
+		case choice == "__back__":
+			return changed, nil
+		case choice == "__manage__":
+			didChange, err := manageModels(ed)
+			changed = changed || didChange
+			if err != nil && !errors.Is(err, ErrCanceled) {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				pressEnter()
+			}
+		case strings.HasPrefix(choice, "discover:"):
+			name := strings.TrimPrefix(choice, "discover:")
+			p, ok := ed.Provider(name)
+			if !ok {
+				continue
+			}
+			didChange, err := discoverAndConfigure(ed, p)
+			changed = changed || didChange
+			if err != nil && !errors.Is(err, ErrCanceled) {
+				fmt.Fprintln(os.Stderr, "error:", err)
+				pressEnter()
+			}
+		}
+	}
+}
+
+func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, error) {
+	if len(p.Keys) == 0 {
+		fmt.Fprintf(os.Stderr, "%s has no API keys. Add one under Providers & API Keys first.\n", p.Name)
+		pressEnter()
+		return false, nil
+	}
+	var ids []string
+	var lastErr error
+	for _, ref := range p.Keys {
+		key := ed.Keys[ref]
+		if key == "" {
+			continue
+		}
+		ids, lastErr = modelcatalog.List(context.Background(), p.Adapter, p.BaseURL, key)
+		if lastErr == nil {
+			break
+		}
+	}
+	if len(ids) == 0 {
+		if lastErr == nil {
+			lastErr = fmt.Errorf("no models returned")
+		}
+		fmt.Fprintln(os.Stderr, "model discovery failed:", lastErr)
+		if confirm("Enter a model ID manually instead?") {
+			return addModelManually(ed, p)
+		}
+		pressEnter()
+		return false, nil
+	}
+	var selected []string
+	options := make([]huh.Option[string], 0, len(ids))
+	for _, id := range ids {
+		c := modelcatalog.Classify(id)
+		label := id + "  [" + c.Summary() + "]"
+		if modelConfiguredForProvider(ed, id, p.Name) {
+			label += "  (configured)"
+		}
+		options = append(options, huh.NewOption(label, id))
+	}
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewMultiSelect[string]().
+			Title("Models from "+p.Name).
+			Description("Space selects; Enter confirms. Suggestions are editable and are not verified capability claims.").
+			Options(options...).
+			Limit(50).
+			Value(&selected),
+	))
+	if err := form.Run(); err != nil {
+		return false, ErrCanceled
+	}
+	changed := false
+	for _, id := range selected {
+		if err := configureModel(ed, p, id); err != nil {
+			if errors.Is(err, ErrCanceled) {
+				continue
+			}
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+func addModelManually(ed *config.Editable, p config.ProviderDef) (bool, error) {
+	id := ""
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewInput().
+			Title("Upstream model ID").
+			Description("Enter the exact model identifier accepted by this provider.").
+			Value(&id).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return fmt.Errorf("model ID is required")
+				}
+				return nil
+			}),
+	))
+	if err := form.Run(); err != nil {
+		return false, ErrCanceled
+	}
+	if err := configureModel(ed, p, strings.TrimSpace(id)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string) error {
+	classification := modelcatalog.Classify(upstreamID)
+	name, upstream, kind := upstreamID, upstreamID, string(classification.Kind)
+	if kind == "" {
+		kind = string(config.KindChat)
+	}
+	m := config.ModelDef{Name: name, Kind: config.Kind(kind), Model: upstream}
+	found := false
+	oldName := ""
+	for _, existing := range ed.Models {
+		if existing.Name == upstreamID || (existing.Model != "" && existing.Model == upstreamID) {
+			m = existing
+			oldName = existing.Name
+			name = existing.Name
+			upstream = existing.Model
+			if upstream == "" {
+				upstream = existing.Name
+			}
+			kind = string(existing.Kind)
+			found = true
+			break
+		}
+	}
+	oldKind := m.Kind
+	form := huh.NewForm(huh.NewGroup(
+		huh.NewInput().
+			Title("Model name (caller-facing)").
+			Description("The name your applications send to llm-pico.").
+			Value(&name).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return fmt.Errorf("caller-facing name is required")
+				}
+				return nil
+			}),
+		huh.NewInput().
+			Title("Upstream model ID").
+			Description("The exact identifier sent to this provider.").
+			Value(&upstream).
+			Validate(func(s string) error {
+				if strings.TrimSpace(s) == "" {
+					return fmt.Errorf("upstream model ID is required")
+				}
+				return nil
+			}),
+		huh.NewSelect[string]().
+			Title("Operation type").
+			Description("Chat capabilities are configured separately below.").
+			Options(
+				huh.NewOption("Chat / completions", "chat"),
+				huh.NewOption("Embeddings", "embeddings"),
+				huh.NewOption("Text-to-speech (TTS)", "tts"),
+				huh.NewOption("Speech-to-text (STT)", "stt"),
+			).
+			Value(&kind),
+	))
+	if err := form.Run(); err != nil {
+		return ErrCanceled
+	}
+	name, upstream = strings.TrimSpace(name), strings.TrimSpace(upstream)
+	if upstream == name {
+		upstream = ""
+	}
+	m.Name, m.Model, m.Kind = name, upstream, config.Kind(kind)
+	if !contains(m.Providers, p.Name) {
+		m.Providers = append(m.Providers, p.Name)
+	}
+	if found && oldKind != m.Kind {
+		clearKindSpecificSettings(&m)
+	}
+	if m.Kind != config.KindChat {
+		clearChatCapabilities(&m)
+	} else {
+		vision, audio, video := classification.Vision, classification.AudioInput, classification.Video
+		tools, reasoning, thinking := false, classification.Reasoning, classification.Thinking
+		if found && m.MediaSet {
+			vision = containsFold(m.Media, "image") || containsFold(m.Media, "images")
+			audio = containsFold(m.Media, "audio")
+			video = containsFold(m.Media, "video")
+		}
+		if found && m.Tools != nil {
+			tools = *m.Tools
+		}
+		if found && m.Reasoning != nil {
+			reasoning = *m.Reasoning
+		}
+		if found && m.Thinking != nil {
+			thinking = *m.Thinking
+		}
+		caps := huh.NewForm(huh.NewGroup(
+			huh.NewNote().
+				Title("Capabilities: "+name).
+				Description("Preselected from local model-name patterns. Verify each option; you can change every selection."),
+			huh.NewConfirm().Title("Vision / image input").Description("Accept image input.").Value(&vision),
+			huh.NewConfirm().Title("Audio input").Description("Accept incoming audio.").Value(&audio),
+			huh.NewConfirm().Title("Video input").Description("Accept video input.").Value(&video),
+			huh.NewConfirm().Title("Tool calling").Description("Expose when this adapter supports tool calling.").Value(&tools),
+			huh.NewConfirm().Title("Reasoning").Description("Advertise reasoning support for this model.").Value(&reasoning),
+			huh.NewConfirm().Title("Thinking controls").Description("Accept reasoning_effort / thinking_budget parameters.").Value(&thinking),
+		))
+		if err := caps.Run(); err != nil {
+			return ErrCanceled
+		}
+		m.MediaSet = true
+		m.Media = nil
+		if vision { m.Media = append(m.Media, "image") }
+		if audio { m.Media = append(m.Media, "audio") }
+		if video { m.Media = append(m.Media, "video") }
+		m.Tools, m.Reasoning, m.Thinking = &tools, &reasoning, &thinking
+	}
+	if err := modelLimitsForm(&m); err != nil {
+		return err
+	}
+	if oldName != "" && oldName != m.Name {
+		ed.DeleteModel(oldName)
+	}
+	ed.UpsertModel(m)
+	fmt.Fprintf(os.Stderr, "configured %s -> %s\n", m.Name, p.Name)
 	return nil
 }
 
-func confirm(question string) bool {
-	var ok bool
-	form := huh.NewForm(huh.NewGroup(
-		huh.NewConfirm().Title(question).Value(&ok),
-	))
-	if err := form.Run(); err != nil {
-		return false
+func modelLimitsForm(m *config.ModelDef) error {
+	ctx, dims := limitInput(m.Ctx), limitInput(m.Dims)
+	rpm, rpd := limitInput(m.RPM), limitInput(m.RPD)
+	tpm, tpd := limitInput(m.TPM), limitInput(m.TPD)
+	cpm, cpd := limitInput(m.CPM), limitInput(m.CPD)
+	audioSec, audioMin := limitInput(m.AudioSec), limitInput(m.AudioMin)
+	maxOutput := limitInput(m.MaxOutput)
+	fields := []huh.Field{
+		huh.NewNote().
+			Title("Limits: "+m.Name).
+			Description("Rate limits use 0 for unlimited. Context, dimensions and output limits use 0 for unset."),
 	}
-	return ok
+	switch m.Kind {
+	case config.KindChat:
+		fields = append(fields,
+			huh.NewInput().Title("Context window (ctx)").Value(&ctx).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Requests per minute (rpm)").Value(&rpm).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Requests per day (rpd)").Value(&rpd).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Tokens per minute (tpm)").Value(&tpm).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Tokens per day (tpd)").Value(&tpd).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Maximum output tokens (max-output)").Value(&maxOutput).Validate(validZeroOrPositiveInt),
+		)
+	case config.KindEmbeddings:
+		fields = append(fields,
+			huh.NewInput().Title("Embedding dimensions (dims)").Value(&dims).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Requests per minute (rpm)").Value(&rpm).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Requests per day (rpd)").Value(&rpd).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Tokens per minute (tpm)").Value(&tpm).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Tokens per day (tpd)").Value(&tpd).Validate(validZeroOrPositiveInt),
+		)
+	case config.KindTTS:
+		fields = append(fields,
+			huh.NewInput().Title("Requests per minute (rpm)").Value(&rpm).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Requests per day (rpd)").Value(&rpd).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Characters per minute (cpm)").Value(&cpm).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Characters per day (cpd)").Value(&cpd).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Audio seconds per day").Value(&audioSec).Validate(validZeroOrPositiveInt),
+		)
+	case config.KindSTT:
+		fields = append(fields,
+			huh.NewInput().Title("Requests per minute (rpm)").Value(&rpm).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Requests per day (rpd)").Value(&rpd).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Audio seconds per day").Value(&audioSec).Validate(validZeroOrPositiveInt),
+			huh.NewInput().Title("Audio minutes per day").Value(&audioMin).Validate(validZeroOrPositiveInt),
+		)
+	}
+	form := huh.NewForm(huh.NewGroup(fields...))
+	if err := form.Run(); err != nil {
+		return ErrCanceled
+	}
+	var err error
+	if m.Ctx, err = parseZeroAsUnset(ctx); err != nil { return err }
+	if m.Dims, err = parseZeroAsUnset(dims); err != nil { return err }
+	if m.RPM, err = parseZeroAsUnset(rpm); err != nil { return err }
+	if m.RPD, err = parseZeroAsUnset(rpd); err != nil { return err }
+	if m.TPM, err = parseZeroAsUnset(tpm); err != nil { return err }
+	if m.TPD, err = parseZeroAsUnset(tpd); err != nil { return err }
+	if m.CPM, err = parseZeroAsUnset(cpm); err != nil { return err }
+	if m.CPD, err = parseZeroAsUnset(cpd); err != nil { return err }
+	if m.AudioSec, err = parseZeroAsUnset(audioSec); err != nil { return err }
+	if m.AudioMin, err = parseZeroAsUnset(audioMin); err != nil { return err }
+	if m.MaxOutput, err = parseZeroAsUnset(maxOutput); err != nil { return err }
+	return nil
+}
+
+func manageModels(ed *config.Editable) (bool, error) {
+	if len(ed.Models) == 0 {
+		fmt.Fprintln(os.Stderr, "No models are configured yet.")
+		pressEnter()
+		return false, nil
+	}
+	changed := false
+	for {
+		var choice string
+		options := make([]huh.Option[string], 0, len(ed.Models)+1)
+		for _, m := range ed.Models {
+			options = append(options, huh.NewOption(
+				fmt.Sprintf("%s  [%s]  providers: %s", m.Name, m.Kind, strings.Join(m.Providers, ", ")),
+				"model:"+m.Name,
+			))
+		}
+		options = append(options, huh.NewOption("<- Back", "__back__"))
+		form := huh.NewForm(huh.NewGroup(
+			huh.NewSelect[string]().Title("Configured models").Options(options...).Value(&choice),
+		))
+		if err := form.Run(); err != nil {
+			return changed, ErrCanceled
+		}
+		if choice == "__back__" {
+			return changed, nil
+		}
+		if !strings.HasPrefix(choice, "model:") {
+			continue
+		}
+		name := strings.TrimPrefix(choice, "model:")
+		var action string
+		actionForm := huh.NewForm(huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Model: "+name).
+				Options(
+					huh.NewOption("Edit model settings", "edit"),
+					huh.NewOption("Delete model", "delete"),
+					huh.NewOption("<- Back", "back"),
+				).
+				Value(&action),
+		))
+		if err := actionForm.Run(); err != nil {
+			return changed, ErrCanceled
+		}
+		switch action {
+		case "edit":
+			m, ok := ed.ModelDef(name)
+			if !ok || len(m.Providers) == 0 {
+				continue
+			}
+			p, ok := ed.Provider(m.Providers[0])
+			if !ok {
+				continue
+			}
+			upstream := m.Model
+			if upstream == "" { upstream = m.Name }
+			if err := configureModel(ed, p, upstream); err != nil && !errors.Is(err, ErrCanceled) {
+				return changed, err
+			}
+			changed = true
+		case "delete":
+			if confirm("Delete model "+name+"?") {
+				ed.DeleteModel(name)
+				changed = true
+			}
+		}
+	}
+}
+
+// --- Client access keys (PROXY_KEYS) -----------------------------------------
+
+func accessKeysSection(ed *config.Editable) (bool, error) {
+	changed := false
+	for {
+		var choice string
+		options := make([]huh.Option[string], 0, len(ed.ProxyKeys)+3)
+		for i, key := range ed.ProxyKeys {
+			options = append(options, huh.NewOption(
+				fmt.Sprintf("Client key %d  %s", i+1, maskSecret(key)),
+				fmt.Sprintf("key:%d", i),
+			))
+		}
+		options = append(options,
+			huh.NewOption("+ Generate new client key", "__generate__"),
+			huh.NewOption("+ Add existing client key", "__add__"),
+			huh.NewOption("<- Back", "__back__"),
+		)
+		form := huh.NewForm(huh.NewGroup(
+			huh.NewNote().
+				Title("Client Access Keys").
+				Description("These are PROXY_KEYS: credentials used by applications calling llm-pico. They are separate from upstream provider API keys."),
+			huh.NewSelect[string]().Title("Access keys").Options(options...).Value(&choice),
+		))
+		if err := form.Run(); err != nil {
+			return changed, ErrCanceled
+		}
+		switch {
+		case choice == "__back__":
+			return changed, nil
+		case choice == "__generate__":
+			key, err := config.GenerateProxyKey()
+			if err != nil { return changed, err }
+			ed.ProxyKeys = append(ed.ProxyKeys, key)
+			fmt.Fprintln(os.Stderr, "Generated client key. Copy it now; it will not be shown in full again:")
+			fmt.Fprintln(os.Stderr, key)
+			changed = true
+			pressEnter()
+		case choice == "__add__":
+			value := ""
+			input := huh.NewForm(huh.NewGroup(
+				huh.NewInput().Title("Client access key").EchoMode(huh.EchoModePassword).Value(&value).
+					Validate(func(s string) error {
+						if strings.TrimSpace(s) == "" { return fmt.Errorf("key is required") }
+						return nil
+					}),
+			))
+			if err := input.Run(); err != nil { return changed, ErrCanceled }
+			value = strings.TrimSpace(value)
+			if contains(ed.ProxyKeys, value) {
+				fmt.Fprintln(os.Stderr, "That client key is already configured.")
+				pressEnter()
+				continue
+			}
+			ed.ProxyKeys = append(ed.ProxyKeys, value)
+			changed = true
+		case strings.HasPrefix(choice, "key:"):
+			i, err := strconv.Atoi(strings.TrimPrefix(choice, "key:"))
+			if err != nil || i < 0 || i >= len(ed.ProxyKeys) { continue }
+			if confirm(fmt.Sprintf("Remove client key %d?", i+1)) {
+				ed.ProxyKeys = append(ed.ProxyKeys[:i], ed.ProxyKeys[i+1:]...)
+				changed = true
+			}
+		}
+	}
+}
+
+// --- Helpers -----------------------------------------------------------------
+
+func defaultKeyName(provider string, number int) string {
+	name := strings.ToUpper(provider)
+	name = strings.NewReplacer("-", "_", ".", "_", "/", "_", " ", "_").Replace(name)
+	suffix := ""
+	if number > 1 { suffix = fmt.Sprintf("_%d", number) }
+	return name + suffix + "_KEY"
+}
+
+func clearChatCapabilities(m *config.ModelDef) {
+	m.Media, m.MediaSet = nil, false
+	m.Tools, m.Reasoning, m.Thinking = nil, nil, nil
+}
+
+func clearKindSpecificSettings(m *config.ModelDef) {
+	m.Dims = nil
+	m.RPM, m.RPD, m.TPM, m.TPD = nil, nil, nil, nil
+	m.CPM, m.CPD, m.AudioSec, m.AudioMin = nil, nil, nil, nil
+	m.MaxOutput = nil
+	clearChatCapabilities(m)
+}
+
+func limitInput(v *int) string {
+	if v == nil { return "0" }
+	return strconv.Itoa(*v)
+}
+
+func parseZeroAsUnset(s string) (*int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "0" { return nil, nil }
+	n, err := strconv.Atoi(s)
+	if err != nil { return nil, fmt.Errorf("invalid integer %q", s) }
+	if n < 0 { return nil, fmt.Errorf("value cannot be negative") }
+	return &n, nil
+}
+
+func validZeroOrPositiveInt(s string) error {
+	_, err := parseZeroAsUnset(s)
+	return err
+}
+
+func maskSecret(value string) string {
+	if value == "" { return "(missing)" }
+	if len(value) <= 4 { return "••••" }
+	return "••••••••" + value[len(value)-4:]
+}
+
+func contains(items []string, value string) bool {
+	for _, item := range items {
+		if item == value { return true }
+	}
+	return false
+}
+
+func containsFold(items []string, value string) bool {
+	for _, item := range items {
+		if strings.EqualFold(item, value) { return true }
+	}
+	return false
+}
+
+func valueOr(value, fallback string) string {
+	if value == "" { return fallback }
+	return value
+}
+
+func confirm(question string) bool {
+	var answer bool
+	form := huh.NewForm(huh.NewGroup(huh.NewConfirm().Title(question).Value(&answer)))
+	if err := form.Run(); err != nil { return false }
+	return answer
 }
 
 func pressEnter() {
 	fmt.Fprint(os.Stderr, "Press enter to continue...")
 	var buf [1]byte
 	_, _ = os.Stdin.Read(buf[:])
-}
-
-func intStr(v *int) string {
-	if v == nil {
-		return ""
-	}
-	return strconv.Itoa(*v)
-}
-
-func parseOptionalInt(s string) (*int, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil, nil
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return nil, fmt.Errorf("invalid number: %q", s)
-	}
-	if n <= 0 {
-		return nil, fmt.Errorf("must be positive: %d", n)
-	}
-	return &n, nil
-}
-
-func validOptionalInt(s string) error {
-	_, err := parseOptionalInt(s)
-	return err
 }
