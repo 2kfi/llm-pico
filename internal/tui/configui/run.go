@@ -501,7 +501,9 @@ func modelsSection(ed *config.Editable) (bool, error) {
 				Description("Choose a provider to fetch its /models catalog. Capability labels are local suggestions."),
 			huh.NewSelect[string]().Title("Provider").
 				Description("Type to search providers; Enter opens the selected provider.").
-				Options(options...).Filtering(true).Value(&choice),
+				Options(options...).
+				Height(listViewportHeight()).
+				Filtering(true).Value(&choice),
 		))
 		if err := form.Run(); err != nil {
 			return changed, ErrCanceled
