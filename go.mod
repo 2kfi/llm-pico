@@ -2,7 +2,10 @@ module github.com/arkan/llm-pico
 
 go 1.27.2
 
-require (\n\tgithub.com/mattn/go-runewidth v0.0.16\n\tgopkg.in/yaml.v3 v3.0.1\n)
+require (
+	github.com/mattn/go-runewidth v0.0.16
+	gopkg.in/yaml.v3 v3.0.1
+)
 
 require (
 	github.com/atotto/clipboard v0.1.4 // indirect
