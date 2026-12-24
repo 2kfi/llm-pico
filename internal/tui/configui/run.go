@@ -717,16 +717,24 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 				thinking = false
 			}
 		}
+		selectedCapabilities := make([]string, 0, 6)
+		capabilityOptions := []huh.Option[string]{
+			huh.NewOption("Vision / image input", "image").Selected(vision),
+			huh.NewOption("Audio input", "audio").Selected(audio),
+			huh.NewOption("Video input", "video").Selected(video),
+			huh.NewOption("Tool calling", "tools").Selected(tools),
+			huh.NewOption("Reasoning", "reasoning").Selected(reasoning),
+			huh.NewOption("Thinking controls", "thinking").Selected(thinking),
+		}
 		caps := huh.NewForm(huh.NewGroup(
 			huh.NewNote().
 				Title("Capabilities: "+name).
-				Description("Preselected from local model-name patterns. Verify each option; you can change every selection."),
-			huh.NewConfirm().Title("Vision / image input").Description("Accept image input.").Value(&vision),
-			huh.NewConfirm().Title("Audio input").Description("Accept incoming audio.").Value(&audio),
-			huh.NewConfirm().Title("Video input").Description("Accept video input.").Value(&video),
-			huh.NewConfirm().Title("Tool calling").Description("Expose when this adapter supports tool calling.").Value(&tools),
-			huh.NewConfirm().Title("Reasoning").Description("Advertise reasoning support for this model.").Value(&reasoning),
-			huh.NewConfirm().Title("Thinking controls").Description("Accept reasoning_effort / thinking_budget parameters.").Value(&thinking),
+				Description("Checkboxes are preselected from local model-name patterns. Space toggles; Enter confirms. Review every suggestion."),
+			huh.NewMultiSelect[string]().
+				Title("Supported capabilities").
+				Options(capabilityOptions...).
+				Limit(len(capabilityOptions)).
+				Value(&selectedCapabilities),
 		))
 		if err := caps.Run(); err != nil {
 			return ErrCanceled
