@@ -93,8 +93,10 @@ func TestChoiceListModelScrollsAndAdaptsToResize(t *testing.T) {
 	}
 
 	oldOffset := model.offset
-	model.height = 20
-	model.keepCursorVisible()
+	model.Update(tea.WindowSizeMsg{Width: 70, Height: 20})
+	if model.width != 70 || model.height != 20 {
+		t.Fatalf("resize dimensions = %dx%d, want 70x20", model.width, model.height)
+	}
 	if model.offset > oldOffset {
 		t.Fatalf("larger terminal should not move the viewport down: old offset=%d, new offset=%d", oldOffset, model.offset)
 	}
