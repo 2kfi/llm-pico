@@ -3,7 +3,41 @@ package configui
 import (
 	"fmt"
 	"testing"
+
+	"github.com/arkan/llm-pico/internal/config"
 )
+
+func TestValidateModelName(t *testing.T) {
+	ed := &config.Editable{
+		Models: []config.ModelDef{
+			{Name: "existing"},
+			{Name: "being-edited"},
+		},
+	}
+
+	tests := []struct {
+		name        string
+		candidate   string
+		editingName string
+		wantErr     bool
+	}{
+		{name: "new unique name", candidate: "new-model"},
+		{name: "trimmed unique name", candidate: " new-model "},
+		{name: "keep current name", candidate: "being-edited", editingName: "being-edited"},
+		{name: "reject existing name", candidate: "existing", editingName: "different", wantErr: true},
+		{name: "reject rename over another model", candidate: "existing", editingName: "being-edited", wantErr: true},
+		{name: "reject blank name", candidate: "  ", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateModelName(ed, tt.candidate, tt.editingName)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("validateModelName(%q, %q) error = %v, wantErr %v", tt.candidate, tt.editingName, err, tt.wantErr)
+			}
+		})
+	}
+}
 
 func TestChoiceListModelFilter(t *testing.T) {
 	model := &choiceListModel{
