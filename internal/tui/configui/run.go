@@ -164,16 +164,14 @@ func providersSection(ed *config.Editable) (bool, error) {
 			huh.NewOption("+ Add provider", "__add__"),
 			huh.NewOption("<- Back", "__back__"),
 		)
-		form := newForm(huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Providers & API Keys").
-				Description("Type to search providers. Enter opens the selected adapter; keys are managed inside each provider.").
-				Options(options...).
-				Filtering(true).
-				Value(&choice),
-		))
-		if err := form.Run(); err != nil {
-			return changed, ErrCanceled
+		var err error
+		choice, err = runChoiceList(
+			"Providers & API Keys",
+			"Type to search providers. Use ↑/↓ to navigate, Enter to open, Esc to go back.",
+			options,
+		)
+		if err != nil {
+			return changed, err
 		}
 		switch {
 		case choice == "__back__":
@@ -262,20 +260,14 @@ func providerDetail(ed *config.Editable, name string) (bool, error) {
 			huh.NewOption("Delete provider", "__delete__"),
 			huh.NewOption("<- Back", "__back__"),
 		)
-		form := newForm(huh.NewGroup(
-			huh.NewNote().
-				Title(p.Name).
-				Description(fmt.Sprintf("Adapter: %s\nBase URL: %s\nLinked API keys: %d",
-					p.Adapter, valueOr(p.BaseURL, "(adapter default)"), len(p.Keys))),
-			huh.NewSelect[string]().
-				Title("Provider API keys").
-				Description("Type to search API keys. Enter opens a key to replace or unlink; add as many as you need.").
-				Options(options...).
-				Filtering(true).
-				Value(&choice),
-		))
-		if err := form.Run(); err != nil {
-			return changed, ErrCanceled
+		choice, err := runChoiceList(
+			p.Name+" — Provider API Keys",
+			fmt.Sprintf("Adapter: %s · Base URL: %s · Linked keys: %d\nType to search. Enter opens a key; Esc goes back.",
+				p.Adapter, valueOr(p.BaseURL, "(adapter default)"), len(p.Keys)),
+			options,
+		)
+		if err != nil {
+			return changed, err
 		}
 		switch {
 		case choice == "__back__":
@@ -492,17 +484,14 @@ func modelsSection(ed *config.Editable) (bool, error) {
 			huh.NewOption("Manage configured models", "__manage__"),
 			huh.NewOption("<- Back", "__back__"),
 		)
-		form := newForm(huh.NewGroup(
-			huh.NewNote().
-				Title("Models").
-				Description("Choose a provider to fetch its /models catalog. Capability labels are local suggestions."),
-			huh.NewSelect[string]().Title("Provider").
-				Description("Type to search providers; Enter opens the selected provider.").
-				Options(options...).
-				Filtering(true).Value(&choice),
-		))
-		if err := form.Run(); err != nil {
-			return changed, ErrCanceled
+		var err error
+		choice, err = runChoiceList(
+			"Models",
+			"Choose a provider to fetch its /models catalog. Type to search; Enter opens the selected provider; Esc goes back.",
+			options,
+		)
+		if err != nil {
+			return changed, err
 		}
 		switch {
 		case choice == "__back__":
@@ -574,7 +563,7 @@ func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, erro
 	form := newCatalogForm(huh.NewGroup(
 		huh.NewMultiSelect[string]().
 			Title("Models from " + p.Name).
-			Description("Type to filter; Enter leaves search. Space toggles selection; Enter confirms. Esc goes back. Ctrl+U clears the filter. Models marked [configured] can be selected again to edit their settings.").
+			Description("Type to filter; Enter leaves search. Space toggles selected models; Enter confirms. Esc goes back. Ctrl+U clears the filter. Models marked [configured] can be selected again to edit their settings.").
 			Options(options...).
 			Filtering(true).
 			Limit(50).
@@ -869,16 +858,13 @@ func manageModels(ed *config.Editable) (bool, error) {
 			))
 		}
 		options = append(options, huh.NewOption("<- Back", "__back__"))
-		form := newForm(huh.NewGroup(
-			huh.NewSelect[string]().
-				Title("Configured models").
-				Description("Type to search configured models.").
-				Options(options...).
-				Filtering(true).
-				Value(&choice),
-		))
-		if err := form.Run(); err != nil {
-			return changed, ErrCanceled
+		choice, err := runChoiceList(
+			"Configured Models",
+			"Type to search configured models. Enter opens model actions; Esc goes back.",
+			options,
+		)
+		if err != nil {
+			return changed, err
 		}
 		if choice == "__back__" {
 			return changed, nil
@@ -949,14 +935,13 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 			huh.NewOption("+ Add existing client key", "__add__"),
 			huh.NewOption("<- Back", "__back__"),
 		)
-		form := newForm(huh.NewGroup(
-			huh.NewNote().
-				Title("Client Access Keys").
-				Description("These are PROXY_KEYS: credentials used by applications calling llm-pico. They are separate from upstream provider API keys."),
-			huh.NewSelect[string]().Title("Access keys").Options(options...).Value(&choice),
-		))
-		if err := form.Run(); err != nil {
-			return changed, ErrCanceled
+		choice, err := runChoiceList(
+			"Client Access Keys",
+			"These are PROXY_KEYS used by applications calling llm-pico, separate from upstream provider keys. Enter opens an action; Esc goes back.",
+			options,
+		)
+		if err != nil {
+			return changed, err
 		}
 		switch {
 		case choice == "__back__":
