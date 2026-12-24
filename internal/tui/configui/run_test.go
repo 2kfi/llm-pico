@@ -134,8 +134,8 @@ func TestChoiceListModelEnterFinishesSearchBeforeSelecting(t *testing.T) {
 			{label: "first", value: "first"},
 			{label: "second", value: "second"},
 		},
-		width:  80,
-		height: 24,
+		width:     80,
+		height:    24,
 		filtering: true,
 	}
 	model.refreshFilter()
