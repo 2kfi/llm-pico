@@ -130,8 +130,11 @@ func loadProviders(path string, env keysenv.File) ([]ProviderSlot, error) {
 			BaseURL: str(entry.value, "base_url"),
 			Ctx:     intField(entry.value, "ctx"),
 		}
-		if slot.Ctx != nil && *slot.Ctx <= 0 {
-			return nil, fmt.Errorf("provider.yaml:%d: %s: ctx must be positive", entry.keyLine, slot.Name)
+		if ctxNode := node(entry.value, "ctx"); ctxNode != nil {
+			var value int
+			if err := ctxNode.Decode(&value); err != nil || value <= 0 {
+				return nil, fmt.Errorf("provider.yaml:%d: %s: ctx must be a positive integer", ctxNode.Line, slot.Name)
+			}
 		}
 		switch slot.Adapter {
 		case "":
@@ -150,9 +153,6 @@ func loadProviders(path string, env keysenv.File) ([]ProviderSlot, error) {
 		if err != nil {
 			return nil, fmt.Errorf("provider.yaml:%d: %s: keys: %v", entry.keyLine, slot.Name, err)
 		}
-		if len(keyNames) == 0 {
-			return nil, fmt.Errorf("provider.yaml:%d: %s: 'keys' is required", entry.keyLine, slot.Name)
-		}
 		for _, name := range keyNames {
 			value, ok := env.Keys[name]
 			if !ok {
@@ -161,9 +161,6 @@ func loadProviders(path string, env keysenv.File) ([]ProviderSlot, error) {
 			slot.Keys = append(slot.Keys, value)
 		}
 		out = append(out, slot)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("provider.yaml: no providers configured")
 	}
 	return out, nil
 }
@@ -204,24 +201,26 @@ var limitNames = map[Kind][]string{
 
 // modelDef is one models.yaml entry before slot expansion.
 type modelDef struct {
-	name     string
-	line     int
-	kind     Kind
-	provider []string
-	limits   map[string]*int
-	ctx      *int
-	dims     *int
-	upstream string
-	images   *bool
-	audio    *bool
-	video    *bool
-	thinking *bool
-	mediaSet bool
-	retries  *int
-	budget   *int
-	maxOut   *int
-	cache    *bool
-	slots    []ModelEntry
+	name      string
+	line      int
+	kind      Kind
+	provider  []string
+	limits    map[string]*int
+	ctx       *int
+	dims      *int
+	upstream  string
+	images    *bool
+	audio     *bool
+	video     *bool
+	thinking  *bool
+	tools     *bool
+	reasoning *bool
+	mediaSet  bool
+	retries   *int
+	budget    *int
+	maxOut    *int
+	cache     *bool
+	slots     []ModelEntry
 }
 
 func loadModels(path string, slots []ProviderSlot) ([]modelDef, error) {
@@ -259,9 +258,6 @@ func loadModels(path string, slots []ProviderSlot) ([]modelDef, error) {
 			return nil, err
 		}
 		out = append(out, md)
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("models.yaml: no models configured")
 	}
 	return out, nil
 }
@@ -349,6 +345,18 @@ func parseModel(entry mapEntry, byName map[string]ProviderSlot) (modelDef, error
 				return md, err
 			}
 			md.thinking = &v
+		case "tools":
+			v, err := boolValue(node, md.name, "tools")
+			if err != nil {
+				return md, err
+			}
+			md.tools = &v
+		case "reasoning":
+			v, err := boolValue(node, md.name, "reasoning")
+			if err != nil {
+				return md, err
+			}
+			md.reasoning = &v
 		case "retries":
 			v, err := nonNegativeInt(node, md.name, "retries")
 			if err != nil {
@@ -395,6 +403,12 @@ func parseModel(entry mapEntry, byName map[string]ProviderSlot) (modelDef, error
 	if md.thinking != nil && md.kind != KindChat {
 		return md, fmt.Errorf("models.yaml:%d: %s: thinking does not apply to kind %q", md.line, md.name, md.kind)
 	}
+	if md.tools != nil && md.kind != KindChat {
+		return md, fmt.Errorf("models.yaml:%d: %s: tools does not apply to kind %q", md.line, md.name, md.kind)
+	}
+	if md.reasoning != nil && md.kind != KindChat {
+		return md, fmt.Errorf("models.yaml:%d: %s: reasoning does not apply to kind %q", md.line, md.name, md.kind)
+	}
 	return expandSlots(md, byName)
 }
 
@@ -440,6 +454,9 @@ func expandSlots(md modelDef, byName map[string]ProviderSlot) (modelDef, error) 
 
 	for _, name := range md.provider {
 		slot := byName[name]
+		if len(slot.Keys) == 0 {
+			return md, fmt.Errorf("models.yaml:%d: %s: provider %s has no API keys configured", md.line, md.name, name)
+		}
 		caps := adapterCaps[slot.Adapter]
 		if !kindSupports(md.kind, caps) {
 			return md, fmt.Errorf("models.yaml:%d: %s: provider %s (adapter %s) does not support kind %q",
@@ -460,8 +477,8 @@ func expandSlots(md modelDef, byName map[string]ProviderSlot) (modelDef, error) 
 			Audio:          md.kind == KindChat && caps.Audio && audio,
 			Video:          md.kind == KindChat && caps.Video && video,
 			Thinking:       md.kind == KindChat && md.thinking != nil && *md.thinking,
-			Tools:          md.kind == KindChat && caps.Tools,
-			Reasoning:      md.kind == KindChat && caps.Reasoning,
+			Tools:          md.kind == KindChat && caps.Tools && (md.tools == nil || *md.tools),
+			Reasoning:      md.kind == KindChat && caps.Reasoning && (md.reasoning == nil || *md.reasoning),
 			NoCache:        md.cache != nil && !*md.cache,
 			Embeddings:     md.kind == KindEmbeddings,
 			STT:            md.kind == KindSTT,

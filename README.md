@@ -184,6 +184,14 @@ a port on generated defaults.
 Flags: `--config-dir` (default `.`), `--init <dir>`, `--host`, `--port`
 (default 4000), `--verbose` (debug logs), `--version`.
 
+Interactive configuration manager (providers and multi-key credentials, model discovery and capabilities, and client access keys):
+
+```bash
+./llm-pico config --config-dir .
+```
+
+It writes `provider.yaml`, `models.yaml`, and `keys.env`. Provider, API-key, configured-model and client-key menus use a dedicated scrollable picker with live type-to-filter search and a viewport that resizes with the terminal. While searching, press `Enter` to leave search; press it again to open the highlighted item. Use `↑`/`↓` to move, `Esc` once to return to the previous screen, and `Ctrl+U` to clear the search. The model catalog includes an explicit custom-ID path for unlisted models. Models marked `[configured]` can be selected again to reopen and update their saved settings; the separate configured-model manager also supports editing and deletion. Model setup keeps the selected upstream ID fixed while allowing a caller-facing alias and operation kind; capabilities are editable checkboxes. The configuration command never starts the HTTP server. Providers may be saved before they have keys or models; the server refuses to start until at least one provider and one model are configured. A running instance picks up saved changes on `SIGHUP` or restart.
+
 Startup validates and loads all files first, then probes each configured model
 slot in the background: probe failures are logged, never fatal, and retried with
 backoff. `SIGHUP` reloads all config files, swaps the routing table without
