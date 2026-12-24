@@ -32,6 +32,7 @@ func Run(dir string) error {
 	if err != nil {
 		return err
 	}
+	clearTerminal()
 	generatedClientKey := false
 	if len(ed.ProxyKeys) == 0 {
 		key, err := config.GenerateProxyKey()
@@ -167,6 +168,7 @@ func providersSection(ed *config.Editable) (bool, error) {
 				Title("Providers & API Keys").
 				Description("Manage existing adapters or add another provider. Keys are managed inside each provider.").
 				Options(options...).
+				Filtering(true).
 				Value(&choice),
 		))
 		if err := form.Run(); err != nil {
@@ -268,6 +270,7 @@ func providerDetail(ed *config.Editable, name string) (bool, error) {
 				Title("Provider API keys").
 				Description("Enter a key to replace or unlink it. Add as many keys as you need.").
 				Options(options...).
+				Filtering(true).
 				Value(&choice),
 		))
 		if err := form.Run(); err != nil {
@@ -492,7 +495,9 @@ func modelsSection(ed *config.Editable) (bool, error) {
 			huh.NewNote().
 				Title("Models").
 				Description("Choose a provider to fetch its /models catalog. Capability labels are local suggestions."),
-			huh.NewSelect[string]().Title("Provider").Options(options...).Value(&choice),
+			huh.NewSelect[string]().Title("Provider").
+				Description("Type to search providers; Enter opens the selected provider.").
+				Options(options...).Filtering(true).Value(&choice),
 		))
 		if err := form.Run(); err != nil {
 			return changed, ErrCanceled
@@ -562,11 +567,14 @@ func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, erro
 		}
 		options = append(options, huh.NewOption(label, id))
 	}
+	const customModelOption = "__llm_pico_add_unlisted_model__"
+	options = append(options, huh.NewOption("+ Add unlisted model (custom ID)", customModelOption))
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewMultiSelect[string]().
 			Title("Models from " + p.Name).
-			Description("Space selects; Enter confirms. Suggestions are editable and are not verified capability claims.").
+			Description("Type to filter. Space selects; Enter confirms. Choose '+ Add unlisted model' to enter a custom ID.").
 			Options(options...).
+			Filtering(true).
 			Limit(50).
 			Value(&selected),
 	))
@@ -575,6 +583,17 @@ func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, erro
 	}
 	changed := false
 	for _, id := range selected {
+		if id == customModelOption {
+			didChange, err := addModelManually(ed, p)
+			if err != nil {
+				if errors.Is(err, ErrCanceled) {
+					continue
+				}
+				return changed, err
+			}
+			changed = changed || didChange
+			continue
+		}
 		if err := configureModel(ed, p, id); err != nil {
 			if errors.Is(err, ErrCanceled) {
 				continue
@@ -611,11 +630,11 @@ func addModelManually(ed *config.Editable, p config.ProviderDef) (bool, error) {
 
 func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string) error {
 	classification := modelcatalog.Classify(upstreamID)
-	name, upstream, kind := upstreamID, upstreamID, string(classification.Kind)
+	name, kind := upstreamID, string(classification.Kind)
 	if kind == "" {
 		kind = string(config.KindChat)
 	}
-	m := config.ModelDef{Name: name, Kind: config.Kind(kind), Model: upstream}
+	m := config.ModelDef{Name: name, Kind: config.Kind(kind)}
 	found := false
 	oldName := ""
 	for _, existing := range ed.Models {
@@ -623,10 +642,6 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 			m = existing
 			oldName = existing.Name
 			name = existing.Name
-			upstream = existing.Model
-			if upstream == "" {
-				upstream = existing.Name
-			}
 			kind = string(existing.Kind)
 			found = true
 			break
@@ -636,21 +651,11 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Model name (caller-facing)").
-			Description("The name your applications send to llm-pico.").
+			Description("Upstream ID: " + upstreamID + "\nThe name your applications send to llm-pico.").
 			Value(&name).
 			Validate(func(s string) error {
 				if strings.TrimSpace(s) == "" {
 					return fmt.Errorf("caller-facing name is required")
-				}
-				return nil
-			}),
-		huh.NewInput().
-			Title("Upstream model ID").
-			Description("The exact identifier sent to this provider.").
-			Value(&upstream).
-			Validate(func(s string) error {
-				if strings.TrimSpace(s) == "" {
-					return fmt.Errorf("upstream model ID is required")
 				}
 				return nil
 			}),
@@ -668,11 +673,13 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 	if err := form.Run(); err != nil {
 		return ErrCanceled
 	}
-	name, upstream = strings.TrimSpace(name), strings.TrimSpace(upstream)
-	if upstream == name {
-		upstream = ""
+	name = strings.TrimSpace(name)
+	m.Name = name
+	m.Model = ""
+	if name != upstreamID {
+		m.Model = upstreamID
 	}
-	m.Name, m.Model, m.Kind = name, upstream, config.Kind(kind)
+	m.Kind = config.Kind(kind)
 	if !contains(m.Providers, p.Name) {
 		m.Providers = append(m.Providers, p.Name)
 	}
@@ -853,7 +860,12 @@ func manageModels(ed *config.Editable) (bool, error) {
 		}
 		options = append(options, huh.NewOption("<- Back", "__back__"))
 		form := huh.NewForm(huh.NewGroup(
-			huh.NewSelect[string]().Title("Configured models").Options(options...).Value(&choice),
+			huh.NewSelect[string]().
+				Title("Configured models").
+				Description("Type to search configured models.").
+				Options(options...).
+				Filtering(true).
+				Value(&choice),
 		))
 		if err := form.Run(); err != nil {
 			return changed, ErrCanceled
@@ -982,6 +994,12 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 }
 
 // --- Helpers -----------------------------------------------------------------
+
+// clearTerminal clears the display once before the first TUI view. It uses
+// ANSI control sequences rather than starting a platform-specific shell command.
+func clearTerminal() {
+	_, _ = fmt.Fprint(os.Stdout, "\033[2J\033[H")
+}
 
 func defaultKeyName(provider string, number int) string {
 	name := strings.ToUpper(provider)

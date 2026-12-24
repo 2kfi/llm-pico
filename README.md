@@ -190,7 +190,7 @@ Interactive configuration manager (providers and multi-key credentials, model di
 ./llm-pico config --config-dir .
 ```
 
-It writes `provider.yaml`, `models.yaml`, and `keys.env`. The configuration command never starts the HTTP server. Providers may be saved before they have keys or models; the server refuses to start until at least one provider and one model are configured. A running instance picks up saved changes on `SIGHUP` or restart.
+It writes `provider.yaml`, `models.yaml`, and `keys.env`. Provider and model lists support type-to-filter search. The model catalog includes an explicit custom-ID path for unlisted models. Model setup keeps the selected upstream ID fixed while allowing a caller-facing alias and operation kind; capabilities are editable checkboxes. The configuration command never starts the HTTP server. Providers may be saved before they have keys or models; the server refuses to start until at least one provider and one model are configured. A running instance picks up saved changes on `SIGHUP` or restart.
 
 Startup validates and loads all files first, then probes each configured model
 slot in the background: probe failures are logged, never fatal, and retried with
