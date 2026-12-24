@@ -96,6 +96,12 @@ func (m *choiceListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "down":
 			m.moveCursor(1)
 			return m, nil
+		case "pgup":
+			m.moveCursor(-m.visibleRows())
+			return m, nil
+		case "pgdown":
+			m.moveCursor(m.visibleRows())
+			return m, nil
 		case "home":
 			m.cursor = 0
 			m.keepCursorVisible()
@@ -106,7 +112,7 @@ func (m *choiceListModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.keepCursorVisible()
 			return m, nil
-		case "backspace":
+		case "backspace", "ctrl+h":
 			m.removeLastFilterRune()
 			return m, nil
 		case "ctrl+u":
@@ -150,7 +156,13 @@ func (m *choiceListModel) View() string {
 		}
 	}
 
-	help := "↑/↓ move · Enter select · Esc back · Ctrl+U clear search"
+	rangeLabel := "0 options"
+	if len(m.filtered) > 0 {
+		first := m.offset + 1
+		last := min(m.offset+visible, len(m.filtered))
+		rangeLabel = fmt.Sprintf("%d–%d of %d", first, last, len(m.filtered))
+	}
+	help := rangeLabel + " · ↑/↓ move · PgUp/PgDn page · Home/End · Enter select · Esc back · Ctrl+U clear"
 	lines = append(lines, lipgloss.NewStyle().Faint(true).Render(runewidth.Truncate(help, width, "…")))
 	view := strings.Join(lines, "\n")
 	// Keep rendering bounded even when a terminal is resized to a tiny height.
