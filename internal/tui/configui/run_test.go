@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/arkan/llm-pico/internal/config"
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestValidateModelName(t *testing.T) {
@@ -99,6 +100,57 @@ func TestChoiceListModelScrollsAndAdaptsToResize(t *testing.T) {
 	}
 	if model.cursor < model.offset || model.cursor >= model.offset+model.visibleRows() {
 		t.Fatalf("cursor %d is outside resized viewport starting at %d", model.cursor, model.offset)
+	}
+}
+
+func TestChoiceListModelPageNavigation(t *testing.T) {
+	model := &choiceListModel{title: "Models", width: 80, height: 8}
+	for i := 0; i < 30; i++ {
+		model.options = append(model.options, choiceListOption{
+			label: fmt.Sprintf("model-%02d", i),
+			value: fmt.Sprintf("model-%02d", i),
+		})
+	}
+	model.refreshFilter()
+	model.filtering = false
+
+	if _, _ = model.Update(tea.KeyMsg{Type: tea.KeyPgDown}); model.cursor != model.visibleRows() {
+		t.Fatalf("page down cursor = %d, want %d", model.cursor, model.visibleRows())
+	}
+	if model.offset == 0 {
+		t.Fatal("page down should advance the viewport")
+	}
+	if _, _ = model.Update(tea.KeyMsg{Type: tea.KeyPgUp}); model.cursor != 0 {
+		t.Fatalf("page up cursor = %d, want 0", model.cursor)
+	}
+	if model.offset != 0 {
+		t.Fatalf("page up offset = %d, want 0", model.offset)
+	}
+}
+
+func TestChoiceListModelEnterFinishesSearchBeforeSelecting(t *testing.T) {
+	model := &choiceListModel{
+		options: []choiceListOption{
+			{label: "first", value: "first"},
+			{label: "second", value: "second"},
+		},
+		width:  80,
+		height: 24,
+		filtering: true,
+	}
+	model.refreshFilter()
+
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if model.filtering {
+		t.Fatal("first Enter should leave search mode")
+	}
+	if model.confirmed {
+		t.Fatal("first Enter should not select an option")
+	}
+
+	model.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	if !model.confirmed || model.choice != "first" {
+		t.Fatalf("second Enter should select the highlighted option; confirmed=%v choice=%q", model.confirmed, model.choice)
 	}
 }
 
