@@ -13,6 +13,7 @@ func TestClassifySuggestions(t *testing.T) {
 		vision, audio, video, reasoning bool
 	}{
 		{"Qwen3-VL-8B", config.KindChat, true, false, false, false},
+		{"qwen-vl-max", config.KindChat, true, false, false, false},
 		{"Gemma-4-it", config.KindChat, false, true, false, false},
 		{"GEMMA4", config.KindChat, false, true, false, false},
 		{"text-embedding-3-large", config.KindEmbeddings, false, false, false, false},

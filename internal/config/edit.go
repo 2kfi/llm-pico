@@ -110,6 +110,14 @@ func parseProviderDefs(data []byte) ([]ProviderDef, error) {
 	if top == nil {
 		return nil, fmt.Errorf("provider.yaml:%d: expected a top-level 'providers' mapping", lineOf(&root))
 	}
+	for _, provider := range entries(top) {
+		if ctxNode := node(provider.value, "ctx"); ctxNode != nil {
+			var value int
+			if err := ctxNode.Decode(&value); err != nil || value <= 0 {
+				return nil, fmt.Errorf("provider.yaml:%d: %s: ctx must be a positive integer", ctxNode.Line, provider.key)
+			}
+		}
+	}
 	var out []ProviderDef
 	for _, entry := range entries(top) {
 		keyNames, err := keysField(node(entry.value, "keys"))
@@ -262,6 +270,9 @@ func (e *Editable) SaveKeys() error {
 	content := renderKeysEnv(existing, e.ProxyKeys, e.Keys, e.DeletedKeys)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write keys.env: %w", err)
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fmt.Errorf("secure keys.env permissions: %w", err)
 	}
 	return nil
 }
