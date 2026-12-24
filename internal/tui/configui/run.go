@@ -12,7 +12,9 @@ import (
 
 	"github.com/arkan/llm-pico/internal/config"
 	"github.com/arkan/llm-pico/internal/modelcatalog"
+	"github.com/charmbracelet/bubbles/key"
 	"github.com/charmbracelet/huh"
+	charmterm "github.com/charmbracelet/x/term"
 )
 
 var (
@@ -115,7 +117,7 @@ func mainMenu(ed *config.Editable, dirty bool) (string, error) {
 	if dirty {
 		status = "Unsaved changes"
 	}
-	form := huh.NewForm(huh.NewGroup(
+	form := newForm(huh.NewGroup(
 		huh.NewNote().
 			Title("llm-pico").
 			Description("Configuration Manager\nManage providers, models and access keys.\nConfiguration mode never starts the proxy server."),
@@ -163,11 +165,12 @@ func providersSection(ed *config.Editable) (bool, error) {
 			huh.NewOption("+ Add provider", "__add__"),
 			huh.NewOption("<- Back", "__back__"),
 		)
-		form := huh.NewForm(huh.NewGroup(
+		form := newForm(huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Providers & API Keys").
 				Description("Type to search providers. Enter opens the selected adapter; keys are managed inside each provider.").
 				Options(options...).
+				Height(listViewportHeight()).
 				Filtering(true).
 				Value(&choice),
 		))
@@ -198,7 +201,7 @@ func providersSection(ed *config.Editable) (bool, error) {
 
 func addProvider(ed *config.Editable) (bool, error) {
 	name, adapter, baseURL := "", "openai", ""
-	form := huh.NewForm(huh.NewGroup(
+	form := newForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Provider name").
 			Description("Local slot name, e.g. openai-primary or my-gateway.").
@@ -261,7 +264,7 @@ func providerDetail(ed *config.Editable, name string) (bool, error) {
 			huh.NewOption("Delete provider", "__delete__"),
 			huh.NewOption("<- Back", "__back__"),
 		)
-		form := huh.NewForm(huh.NewGroup(
+		form := newForm(huh.NewGroup(
 			huh.NewNote().
 				Title(p.Name).
 				Description(fmt.Sprintf("Adapter: %s\nBase URL: %s\nLinked API keys: %d",
@@ -270,6 +273,7 @@ func providerDetail(ed *config.Editable, name string) (bool, error) {
 				Title("Provider API keys").
 				Description("Type to search API keys. Enter opens a key to replace or unlink; add as many as you need.").
 				Options(options...).
+				Height(listViewportHeight()).
 				Filtering(true).
 				Value(&choice),
 		))
@@ -316,7 +320,7 @@ func addProviderKey(ed *config.Editable, provider string) (bool, error) {
 	}
 	keyName := defaultKeyName(provider, len(p.Keys)+1)
 	keyValue := ""
-	form := huh.NewForm(huh.NewGroup(
+	form := newForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Key reference").
 			Description("Environment variable name stored in keys.env.").
@@ -364,7 +368,7 @@ func providerKeyDetail(ed *config.Editable, provider, keyName string) (bool, err
 		return false, fmt.Errorf("key %q not found", keyName)
 	}
 	var action string
-	form := huh.NewForm(huh.NewGroup(
+	form := newForm(huh.NewGroup(
 		huh.NewNote().Title(keyName).Description("Current value: "+maskSecret(value)),
 		huh.NewSelect[string]().
 			Title("Key actions").
@@ -381,7 +385,7 @@ func providerKeyDetail(ed *config.Editable, provider, keyName string) (bool, err
 	switch action {
 	case "replace":
 		newValue := ""
-		input := huh.NewForm(huh.NewGroup(
+		input := newForm(huh.NewGroup(
 			huh.NewInput().
 				Title("New API key value").
 				EchoMode(huh.EchoModePassword).
@@ -422,7 +426,7 @@ func editProvider(ed *config.Editable, name string) (bool, error) {
 		return false, fmt.Errorf("provider %q not found", name)
 	}
 	newName, adapter, baseURL := p.Name, p.Adapter, p.BaseURL
-	form := huh.NewForm(huh.NewGroup(
+	form := newForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Provider name").
 			Value(&newName).
@@ -491,7 +495,7 @@ func modelsSection(ed *config.Editable) (bool, error) {
 			huh.NewOption("Manage configured models", "__manage__"),
 			huh.NewOption("<- Back", "__back__"),
 		)
-		form := huh.NewForm(huh.NewGroup(
+		form := newForm(huh.NewGroup(
 			huh.NewNote().
 				Title("Models").
 				Description("Choose a provider to fetch its /models catalog. Capability labels are local suggestions."),
@@ -563,17 +567,18 @@ func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, erro
 		c := modelcatalog.Classify(id)
 		label := id + "  [" + c.Summary() + "]"
 		if modelConfiguredForProvider(ed, id, p.Name) {
-			label += "  (configured)"
+			label += "  [configured — select to edit]"
 		}
 		options = append(options, huh.NewOption(label, id))
 	}
 	const customModelOption = "__llm_pico_add_unlisted_model__"
 	options = append(options, huh.NewOption("+ Add unlisted model (custom ID)", customModelOption))
-	form := huh.NewForm(huh.NewGroup(
+	form := newCatalogForm(huh.NewGroup(
 		huh.NewMultiSelect[string]().
 			Title("Models from " + p.Name).
-			Description("Type to filter, then press Enter to leave search. Space toggles selected models; Enter confirms. The custom-ID entry adds an unlisted model.").
+			Description("Type to filter; Enter leaves search. Space toggles selection; Enter confirms. Esc goes back. Ctrl+U clears the filter. Models marked [configured] can be selected again to edit their settings.").
 			Options(options...).
+			Height(listViewportHeight()).
 			Filtering(true).
 			Limit(50).
 			Value(&selected),
@@ -607,7 +612,7 @@ func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, erro
 
 func addModelManually(ed *config.Editable, p config.ProviderDef) (bool, error) {
 	id := ""
-	form := huh.NewForm(huh.NewGroup(
+	form := newForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Upstream model ID").
 			Description("Enter the exact model identifier accepted by this provider.").
@@ -648,7 +653,7 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 		}
 	}
 	oldKind := m.Kind
-	form := huh.NewForm(huh.NewGroup(
+	form := newForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Model name (caller-facing)").
 			Description("Upstream ID: "+upstreamID+"\nThe name your applications send to llm-pico.").
@@ -726,7 +731,7 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 			huh.NewOption("Reasoning", "reasoning").Selected(reasoning),
 			huh.NewOption("Thinking controls", "thinking").Selected(thinking),
 		}
-		caps := huh.NewForm(huh.NewGroup(
+		caps := newForm(huh.NewGroup(
 			huh.NewNote().
 				Title("Capabilities: "+name).
 				Description("Checkboxes are preselected from local model-name patterns. Space toggles; Enter confirms. Review every suggestion."),
@@ -809,7 +814,7 @@ func modelLimitsForm(m *config.ModelDef) error {
 			huh.NewInput().Title("Audio minutes per day").Value(&audioMin).Validate(validZeroOrPositiveInt),
 		)
 	}
-	form := huh.NewForm(huh.NewGroup(fields...))
+	form := newForm(huh.NewGroup(fields...))
 	if err := form.Run(); err != nil {
 		return ErrCanceled
 	}
@@ -867,11 +872,12 @@ func manageModels(ed *config.Editable) (bool, error) {
 			))
 		}
 		options = append(options, huh.NewOption("<- Back", "__back__"))
-		form := huh.NewForm(huh.NewGroup(
+		form := newForm(huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Configured models").
 				Description("Type to search configured models.").
 				Options(options...).
+				Height(listViewportHeight()).
 				Filtering(true).
 				Value(&choice),
 		))
@@ -886,7 +892,7 @@ func manageModels(ed *config.Editable) (bool, error) {
 		}
 		name := strings.TrimPrefix(choice, "model:")
 		var action string
-		actionForm := huh.NewForm(huh.NewGroup(
+		actionForm := newForm(huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Model: "+name).
 				Options(
@@ -913,7 +919,10 @@ func manageModels(ed *config.Editable) (bool, error) {
 			if upstream == "" {
 				upstream = m.Name
 			}
-			if err := configureModel(ed, p, upstream); err != nil && !errors.Is(err, ErrCanceled) {
+			if err := configureModel(ed, p, upstream); err != nil {
+				if errors.Is(err, ErrCanceled) {
+					continue
+				}
 				return changed, err
 			}
 			changed = true
@@ -944,11 +953,11 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 			huh.NewOption("+ Add existing client key", "__add__"),
 			huh.NewOption("<- Back", "__back__"),
 		)
-		form := huh.NewForm(huh.NewGroup(
+		form := newForm(huh.NewGroup(
 			huh.NewNote().
 				Title("Client Access Keys").
 				Description("These are PROXY_KEYS: credentials used by applications calling llm-pico. They are separate from upstream provider API keys."),
-			huh.NewSelect[string]().Title("Access keys").Options(options...).Value(&choice),
+			huh.NewSelect[string]().Title("Access keys").Options(options...).Height(listViewportHeight()).Value(&choice),
 		))
 		if err := form.Run(); err != nil {
 			return changed, ErrCanceled
@@ -968,7 +977,7 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 			pressEnter()
 		case choice == "__add__":
 			value := ""
-			input := huh.NewForm(huh.NewGroup(
+			input := newForm(huh.NewGroup(
 				huh.NewInput().Title("Client access key").EchoMode(huh.EchoModePassword).Value(&value).
 					Validate(func(s string) error {
 						if strings.TrimSpace(s) == "" {
@@ -1002,6 +1011,71 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 }
 
 // --- Helpers -----------------------------------------------------------------
+
+// newForm applies the TUI-wide navigation and search key bindings.
+// Escape always leaves the current screen; Ctrl+C remains an emergency exit.
+func newForm(groups ...*huh.Group) *huh.Form {
+	return huh.NewForm(groups...).WithKeyMap(configKeyMap())
+}
+
+// newCatalogForm makes Enter leave the initial live-filter mode before it
+// confirms the multi-selection. This keeps the catalog's type-to-filter UX
+// while reserving Escape for navigation back to the provider list.
+func newCatalogForm(groups ...*huh.Group) *huh.Form {
+	keymap := configKeyMap()
+	keymap.MultiSelect.SetFilter = key.NewBinding(
+		key.WithKeys("enter"),
+		key.WithHelp("enter", "finish search"),
+	)
+	return huh.NewForm(groups...).WithKeyMap(keymap)
+}
+
+func configKeyMap() *huh.KeyMap {
+	keymap := huh.NewDefaultKeyMap()
+	keymap.Quit = key.NewBinding(
+		key.WithKeys("esc", "ctrl+c"),
+		key.WithHelp("esc", "back"),
+	)
+	keymap.Select.ClearFilter = key.NewBinding(
+		key.WithKeys("ctrl+u"),
+		key.WithHelp("ctrl+u", "clear filter"),
+		key.WithDisabled(),
+	)
+	keymap.MultiSelect.ClearFilter = key.NewBinding(
+		key.WithKeys("ctrl+u"),
+		key.WithHelp("ctrl+u", "clear filter"),
+		key.WithDisabled(),
+	)
+	return keymap
+}
+
+// listViewportHeight reserves space for titles, descriptions, help and
+// terminal margins, then caps the visible list. Huh also receives terminal
+// resize events and clips the form when the window becomes smaller.
+func listViewportHeight() int {
+	_, rows, err := charmterm.GetSize(os.Stderr.Fd())
+	if err != nil || rows <= 0 {
+		_, rows, err = charmterm.GetSize(os.Stdout.Fd())
+	}
+	if err != nil || rows <= 0 {
+		rows = 24
+	}
+	return listViewportHeightForRows(rows)
+}
+
+func listViewportHeightForRows(rows int) int {
+	if rows <= 0 {
+		rows = 24
+	}
+	height := rows - 8
+	if height < 2 {
+		height = 2
+	}
+	if height > 24 {
+		height = 24
+	}
+	return height
+}
 
 // clearTerminal clears the display once before the first TUI view. It uses
 // ANSI control sequences rather than starting a platform-specific shell command.
@@ -1105,7 +1179,7 @@ func valueOr(value, fallback string) string {
 
 func confirm(question string) bool {
 	var answer bool
-	form := huh.NewForm(huh.NewGroup(huh.NewConfirm().Title(question).Value(&answer)))
+	form := newForm(huh.NewGroup(huh.NewConfirm().Title(question).Value(&answer)))
 	if err := form.Run(); err != nil {
 		return false
 	}
