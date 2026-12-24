@@ -312,6 +312,8 @@ func (e *Editable) RemoveKeyIfUnreferenced(name string) {
 // DeleteProviderAndUnlink removes a provider and unlinks its models. Models
 // without any remaining provider slots are removed instead of being saved invalid.
 func (e *Editable) DeleteProviderAndUnlink(name string) {
+	provider, _ := e.Provider(name)
+	ownedKeys := append([]string(nil), provider.Keys...)
 	e.DeleteProvider(name)
 	out := e.Models[:0]
 	for _, model := range e.Models {
@@ -323,7 +325,7 @@ func (e *Editable) DeleteProviderAndUnlink(name string) {
 		if len(model.Providers) > 0 { out = append(out, model) }
 	}
 	e.Models = out
-	for key := range e.Keys { e.RemoveKeyIfUnreferenced(key) }
+	for _, key := range ownedKeys { e.RemoveKeyIfUnreferenced(key) }
 }
 
 // ModelDef returns a model definition by caller-facing name.

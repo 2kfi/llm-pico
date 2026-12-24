@@ -32,17 +32,19 @@ func Run(dir string) error {
 	if err != nil {
 		return err
 	}
+	generatedClientKey := false
 	if len(ed.ProxyKeys) == 0 {
 		key, err := config.GenerateProxyKey()
 		if err != nil {
 			return err
 		}
 		ed.ProxyKeys = []string{key}
+		generatedClientKey = true
 		fmt.Fprintln(os.Stderr, "Generated initial client access key (copy it before exiting):")
 		fmt.Fprintln(os.Stderr, key)
 	}
 
-	dirty := false
+	dirty := generatedClientKey
 	for {
 		action, err := mainMenu(ed, dirty)
 		if err != nil {
@@ -975,6 +977,15 @@ func maskSecret(value string) string {
 	if value == "" { return "(missing)" }
 	if len(value) <= 4 { return "••••" }
 	return "••••••••" + value[len(value)-4:]
+}
+
+func modelConfiguredForProvider(ed *config.Editable, upstreamID, provider string) bool {
+	for _, model := range ed.Models {
+		if (model.Name == upstreamID || model.Model == upstreamID) && contains(model.Providers, provider) {
+			return true
+		}
+	}
+	return false
 }
 
 func contains(items []string, value string) bool {

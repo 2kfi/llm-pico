@@ -130,8 +130,11 @@ func loadProviders(path string, env keysenv.File) ([]ProviderSlot, error) {
 			BaseURL: str(entry.value, "base_url"),
 			Ctx:     intField(entry.value, "ctx"),
 		}
-		if slot.Ctx != nil && *slot.Ctx <= 0 {
-			return nil, fmt.Errorf("provider.yaml:%d: %s: ctx must be positive", entry.keyLine, slot.Name)
+		if ctxNode := node(entry.value, "ctx"); ctxNode != nil {
+			var value int
+			if err := ctxNode.Decode(&value); err != nil || value <= 0 {
+				return nil, fmt.Errorf("provider.yaml:%d: %s: ctx must be a positive integer", ctxNode.Line, slot.Name)
+			}
 		}
 		switch slot.Adapter {
 		case "":

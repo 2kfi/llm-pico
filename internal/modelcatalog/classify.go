@@ -45,13 +45,23 @@ func Classify(modelID string) Classification {
 		return c
 	}
 	c.Vision = hasAny(n, "vision", "llava", "pixtral", "moondream", "internvl",
-		"qwen2vl", "qwen3vl", "qwen2.5vl", "minicpmv", "paligemma", "molmo")
+		"qwen2vl", "qwen3vl", "qwen2.5vl", "minicpmv", "paligemma", "molmo") || hasVLMarker(modelID)
 	c.AudioInput = hasAny(n, "audio", "omni", "asr", "whisper", "gemma4",
 		"speech", "ultravox", "graniteaudio")
 	c.Video = hasAny(n, "video", "videollama", "longvideobench")
 	c.Reasoning = hasAny(n, "reasoning", "deepseekr1", "qwq", "o1", "o3", "o4", "r1")
 	c.Thinking = hasAny(n, "thinking", "reasoning", "deepseekr1", "qwq", "o1", "o3", "o4", "r1")
 	return c
+}
+
+func hasVLMarker(modelID string) bool {
+	for _, token := range strings.FieldsFunc(strings.ToLower(modelID), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if token == "vl" { return true }
+	}
+	// Some model families join the marker directly to the family name.
+	return strings.HasSuffix(normalize(modelID), "vl")
 }
 
 func normalize(value string) string {
