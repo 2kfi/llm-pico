@@ -132,23 +132,7 @@ func (m *choiceListModel) View() string {
 	width := m.renderWidth()
 	height := m.renderHeight()
 
-	title := lipgloss.NewStyle().Bold(true).Render(runewidth.Truncate(m.title, width, "…"))
-	header := title
-	if strings.TrimSpace(m.description) != "" {
-		description := lipgloss.NewStyle().Width(width).Render(m.description)
-		header += "\n" + description
-	}
-
-	search := "Filter: " + m.filter
-	if m.filtering {
-		search = "Search: " + m.filter + "  (Enter to browse)"
-	} else if m.filter != "" {
-		search += "  (type to refine, Ctrl+U to clear)"
-	} else {
-		search += "  (type to search)"
-	}
-	header += "\n" + runewidth.Truncate(search, width, "…")
-
+	header := m.headerView()
 	visible := m.visibleRows()
 	lines := []string{header}
 	if len(m.filtered) == 0 {
@@ -224,18 +208,38 @@ func (m *choiceListModel) keepCursorVisible() {
 	m.offset = max(0, min(m.offset, maxOffset))
 }
 
-func (m *choiceListModel) visibleRows() int {
+func (m *choiceListModel) headerView() string {
 	width := m.renderWidth()
-	header := lipgloss.NewStyle().Bold(true).Render(runewidth.Truncate(m.title, width, "…"))
-	if strings.TrimSpace(m.description) != "" {
-		header += "\n" + lipgloss.NewStyle().Width(width).Render(m.description)
+	parts := []string{
+		lipgloss.NewStyle().Bold(true).Render(runewidth.Truncate(m.title, width, "…")),
 	}
-	search := "Filter: " + m.filter
+	if strings.TrimSpace(m.description) != "" && m.renderHeight() >= 8 {
+		description := lipgloss.NewStyle().Width(width).Render(m.description)
+		descLines := strings.Split(description, "\n")
+		if len(descLines) > 2 {
+			descLines = descLines[:2]
+			descLines[1] = runewidth.Truncate(descLines[1], max(1, width-1), "…")
+		}
+		parts = append(parts, strings.Join(descLines, "\n"))
+	}
+	if m.renderHeight() >= 3 {
+		parts = append(parts, runewidth.Truncate(m.searchLine(), width, "…"))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (m *choiceListModel) searchLine() string {
 	if m.filtering {
-		search = "Search: " + m.filter + "  (Enter to browse)"
+		return "Search: " + m.filter + "  (Enter to browse)"
 	}
-	header += "\n" + runewidth.Truncate(search, width, "…")
-	visible := m.renderHeight() - lipgloss.Height(header) - 1
+	if m.filter != "" {
+		return "Filter: " + m.filter + "  (type to refine, Ctrl+U to clear)"
+	}
+	return "Filter: (type to search)"
+}
+
+func (m *choiceListModel) visibleRows() int {
+	visible := m.renderHeight() - lipgloss.Height(m.headerView()) - 1
 	return max(1, visible)
 }
 
@@ -247,8 +251,8 @@ func (m *choiceListModel) renderWidth() int {
 }
 
 func (m *choiceListModel) renderHeight() int {
-	if m.height < 4 {
-		return 4
+	if m.height <= 0 {
+		return 24
 	}
 	return m.height
 }
