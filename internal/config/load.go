@@ -201,26 +201,26 @@ var limitNames = map[Kind][]string{
 
 // modelDef is one models.yaml entry before slot expansion.
 type modelDef struct {
-	name     string
-	line     int
-	kind     Kind
-	provider []string
-	limits   map[string]*int
-	ctx      *int
-	dims     *int
-	upstream string
-	images   *bool
-	audio    *bool
-	video    *bool
+	name      string
+	line      int
+	kind      Kind
+	provider  []string
+	limits    map[string]*int
+	ctx       *int
+	dims      *int
+	upstream  string
+	images    *bool
+	audio     *bool
+	video     *bool
 	thinking  *bool
 	tools     *bool
 	reasoning *bool
 	mediaSet  bool
-	retries  *int
-	budget   *int
-	maxOut   *int
-	cache    *bool
-	slots    []ModelEntry
+	retries   *int
+	budget    *int
+	maxOut    *int
+	cache     *bool
+	slots     []ModelEntry
 }
 
 func loadModels(path string, slots []ProviderSlot) ([]modelDef, error) {
@@ -347,11 +347,15 @@ func parseModel(entry mapEntry, byName map[string]ProviderSlot) (modelDef, error
 			md.thinking = &v
 		case "tools":
 			v, err := boolValue(node, md.name, "tools")
-			if err != nil { return md, err }
+			if err != nil {
+				return md, err
+			}
 			md.tools = &v
 		case "reasoning":
 			v, err := boolValue(node, md.name, "reasoning")
-			if err != nil { return md, err }
+			if err != nil {
+				return md, err
+			}
 			md.reasoning = &v
 		case "retries":
 			v, err := nonNegativeInt(node, md.name, "retries")

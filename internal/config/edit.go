@@ -49,12 +49,12 @@ type ModelDef struct {
 
 // Editable is a mutable config snapshot for the TUI/editor.
 type Editable struct {
-	Dir       string
-	ProxyKeys []string
+	Dir         string
+	ProxyKeys   []string
 	Keys        map[string]string // name -> value
 	DeletedKeys map[string]bool
 	Providers   []ProviderDef
-	Models    []ModelDef
+	Models      []ModelDef
 }
 
 // LoadEditable reads config files from dir into an editable form.
@@ -215,11 +215,15 @@ func parseModelDefs(data []byte) ([]ModelDef, error) {
 				m.Thinking = &v
 			case "tools":
 				v, err := boolValue(f.value, m.Name, "tools")
-				if err != nil { return nil, err }
+				if err != nil {
+					return nil, err
+				}
 				m.Tools = &v
 			case "reasoning":
 				v, err := boolValue(f.value, m.Name, "reasoning")
-				if err != nil { return nil, err }
+				if err != nil {
+					return nil, err
+				}
 				m.Reasoning = &v
 			case "cache":
 				v, err := boolValue(f.value, m.Name, "cache")
@@ -302,18 +306,24 @@ func (e *Editable) SetKey(name, value string) {
 		e.Keys = map[string]string{}
 	}
 	e.Keys[name] = value
-	if e.DeletedKeys != nil { delete(e.DeletedKeys, name) }
+	if e.DeletedKeys != nil {
+		delete(e.DeletedKeys, name)
+	}
 }
 
 // RemoveKeyIfUnreferenced removes a secret only after no provider refers to it.
 func (e *Editable) RemoveKeyIfUnreferenced(name string) {
 	for _, provider := range e.Providers {
 		for _, key := range provider.Keys {
-			if key == name { return }
+			if key == name {
+				return
+			}
 		}
 	}
 	delete(e.Keys, name)
-	if e.DeletedKeys == nil { e.DeletedKeys = map[string]bool{} }
+	if e.DeletedKeys == nil {
+		e.DeletedKeys = map[string]bool{}
+	}
 	e.DeletedKeys[name] = true
 }
 
@@ -327,19 +337,27 @@ func (e *Editable) DeleteProviderAndUnlink(name string) {
 	for _, model := range e.Models {
 		kept := model.Providers[:0]
 		for _, provider := range model.Providers {
-			if provider != name { kept = append(kept, provider) }
+			if provider != name {
+				kept = append(kept, provider)
+			}
 		}
 		model.Providers = kept
-		if len(model.Providers) > 0 { out = append(out, model) }
+		if len(model.Providers) > 0 {
+			out = append(out, model)
+		}
 	}
 	e.Models = out
-	for _, key := range ownedKeys { e.RemoveKeyIfUnreferenced(key) }
+	for _, key := range ownedKeys {
+		e.RemoveKeyIfUnreferenced(key)
+	}
 }
 
 // ModelDef returns a model definition by caller-facing name.
 func (e *Editable) ModelDef(name string) (ModelDef, bool) {
 	for _, model := range e.Models {
-		if model.Name == name { return model, true }
+		if model.Name == name {
+			return model, true
+		}
 	}
 	return ModelDef{}, false
 }
@@ -525,8 +543,12 @@ func marshalModels(models []ModelDef) ([]byte, error) {
 		if m.Thinking != nil {
 			addBool(val, "thinking", *m.Thinking)
 		}
-		if m.Tools != nil { addBool(val, "tools", *m.Tools) }
-		if m.Reasoning != nil { addBool(val, "reasoning", *m.Reasoning) }
+		if m.Tools != nil {
+			addBool(val, "tools", *m.Tools)
+		}
+		if m.Reasoning != nil {
+			addBool(val, "reasoning", *m.Reasoning)
+		}
 		if m.Cache != nil {
 			addBool(val, "cache", *m.Cache)
 		}
@@ -551,7 +573,9 @@ func marshalModels(models []ModelDef) ([]byte, error) {
 func writeAtomic(path string, content []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil { return err }
+	if err != nil {
+		return err
+	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
 	if err := tmp.Chmod(mode); err != nil {
@@ -566,7 +590,9 @@ func writeAtomic(path string, content []byte, mode os.FileMode) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Close(); err != nil { return err }
+	if err := tmp.Close(); err != nil {
+		return err
+	}
 	return os.Rename(tmpPath, path)
 }
 

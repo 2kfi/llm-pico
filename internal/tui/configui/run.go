@@ -362,7 +362,7 @@ func providerKeyDetail(ed *config.Editable, provider, keyName string) (bool, err
 	}
 	var action string
 	form := huh.NewForm(huh.NewGroup(
-		huh.NewNote().Title(keyName).Description("Current value: " + maskSecret(value)),
+		huh.NewNote().Title(keyName).Description("Current value: "+maskSecret(value)),
 		huh.NewSelect[string]().
 			Title("Key actions").
 			Options(
@@ -564,7 +564,7 @@ func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, erro
 	}
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewMultiSelect[string]().
-			Title("Models from "+p.Name).
+			Title("Models from " + p.Name).
 			Description("Space selects; Enter confirms. Suggestions are editable and are not verified capability claims.").
 			Options(options...).
 			Limit(50).
@@ -694,9 +694,21 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 				// every media type the selected adapter can translate.
 				vision, audio, video = true, true, true
 			}
-			if m.Tools != nil { tools = *m.Tools } else { tools = true }
-			if m.Reasoning != nil { reasoning = *m.Reasoning } else { reasoning = true }
-			if m.Thinking != nil { thinking = *m.Thinking } else { thinking = false }
+			if m.Tools != nil {
+				tools = *m.Tools
+			} else {
+				tools = true
+			}
+			if m.Reasoning != nil {
+				reasoning = *m.Reasoning
+			} else {
+				reasoning = true
+			}
+			if m.Thinking != nil {
+				thinking = *m.Thinking
+			} else {
+				thinking = false
+			}
 		}
 		caps := huh.NewForm(huh.NewGroup(
 			huh.NewNote().
@@ -714,9 +726,15 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 		}
 		m.MediaSet = true
 		m.Media = nil
-		if vision { m.Media = append(m.Media, "image") }
-		if audio { m.Media = append(m.Media, "audio") }
-		if video { m.Media = append(m.Media, "video") }
+		if vision {
+			m.Media = append(m.Media, "image")
+		}
+		if audio {
+			m.Media = append(m.Media, "audio")
+		}
+		if video {
+			m.Media = append(m.Media, "video")
+		}
 		m.Tools, m.Reasoning, m.Thinking = &tools, &reasoning, &thinking
 	}
 	if err := modelLimitsForm(&m); err != nil {
@@ -739,7 +757,7 @@ func modelLimitsForm(m *config.ModelDef) error {
 	maxOutput := limitInput(m.MaxOutput)
 	fields := []huh.Field{
 		huh.NewNote().
-			Title("Limits: "+m.Name).
+			Title("Limits: " + m.Name).
 			Description("Rate limits use 0 for unlimited. Context, dimensions and output limits use 0 for unset."),
 	}
 	switch m.Kind {
@@ -781,17 +799,39 @@ func modelLimitsForm(m *config.ModelDef) error {
 		return ErrCanceled
 	}
 	var err error
-	if m.Ctx, err = parseZeroAsUnset(ctx); err != nil { return err }
-	if m.Dims, err = parseZeroAsUnset(dims); err != nil { return err }
-	if m.RPM, err = parseZeroAsUnset(rpm); err != nil { return err }
-	if m.RPD, err = parseZeroAsUnset(rpd); err != nil { return err }
-	if m.TPM, err = parseZeroAsUnset(tpm); err != nil { return err }
-	if m.TPD, err = parseZeroAsUnset(tpd); err != nil { return err }
-	if m.CPM, err = parseZeroAsUnset(cpm); err != nil { return err }
-	if m.CPD, err = parseZeroAsUnset(cpd); err != nil { return err }
-	if m.AudioSec, err = parseZeroAsUnset(audioSec); err != nil { return err }
-	if m.AudioMin, err = parseZeroAsUnset(audioMin); err != nil { return err }
-	if m.MaxOutput, err = parseZeroAsUnset(maxOutput); err != nil { return err }
+	if m.Ctx, err = parseZeroAsUnset(ctx); err != nil {
+		return err
+	}
+	if m.Dims, err = parseZeroAsUnset(dims); err != nil {
+		return err
+	}
+	if m.RPM, err = parseZeroAsUnset(rpm); err != nil {
+		return err
+	}
+	if m.RPD, err = parseZeroAsUnset(rpd); err != nil {
+		return err
+	}
+	if m.TPM, err = parseZeroAsUnset(tpm); err != nil {
+		return err
+	}
+	if m.TPD, err = parseZeroAsUnset(tpd); err != nil {
+		return err
+	}
+	if m.CPM, err = parseZeroAsUnset(cpm); err != nil {
+		return err
+	}
+	if m.CPD, err = parseZeroAsUnset(cpd); err != nil {
+		return err
+	}
+	if m.AudioSec, err = parseZeroAsUnset(audioSec); err != nil {
+		return err
+	}
+	if m.AudioMin, err = parseZeroAsUnset(audioMin); err != nil {
+		return err
+	}
+	if m.MaxOutput, err = parseZeroAsUnset(maxOutput); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -850,13 +890,15 @@ func manageModels(ed *config.Editable) (bool, error) {
 				continue
 			}
 			upstream := m.Model
-			if upstream == "" { upstream = m.Name }
+			if upstream == "" {
+				upstream = m.Name
+			}
 			if err := configureModel(ed, p, upstream); err != nil && !errors.Is(err, ErrCanceled) {
 				return changed, err
 			}
 			changed = true
 		case "delete":
-			if confirm("Delete model "+name+"?") {
+			if confirm("Delete model " + name + "?") {
 				ed.DeleteModel(name)
 				changed = true
 			}
@@ -896,7 +938,9 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 			return changed, nil
 		case choice == "__generate__":
 			key, err := config.GenerateProxyKey()
-			if err != nil { return changed, err }
+			if err != nil {
+				return changed, err
+			}
 			ed.ProxyKeys = append(ed.ProxyKeys, key)
 			fmt.Fprintln(os.Stderr, "Generated client key. Copy it now; it will not be shown in full again:")
 			fmt.Fprintln(os.Stderr, key)
@@ -907,11 +951,15 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 			input := huh.NewForm(huh.NewGroup(
 				huh.NewInput().Title("Client access key").EchoMode(huh.EchoModePassword).Value(&value).
 					Validate(func(s string) error {
-						if strings.TrimSpace(s) == "" { return fmt.Errorf("key is required") }
+						if strings.TrimSpace(s) == "" {
+							return fmt.Errorf("key is required")
+						}
 						return nil
 					}),
 			))
-			if err := input.Run(); err != nil { return changed, ErrCanceled }
+			if err := input.Run(); err != nil {
+				return changed, ErrCanceled
+			}
 			value = strings.TrimSpace(value)
 			if contains(ed.ProxyKeys, value) {
 				fmt.Fprintln(os.Stderr, "That client key is already configured.")
@@ -922,7 +970,9 @@ func accessKeysSection(ed *config.Editable) (bool, error) {
 			changed = true
 		case strings.HasPrefix(choice, "key:"):
 			i, err := strconv.Atoi(strings.TrimPrefix(choice, "key:"))
-			if err != nil || i < 0 || i >= len(ed.ProxyKeys) { continue }
+			if err != nil || i < 0 || i >= len(ed.ProxyKeys) {
+				continue
+			}
 			if confirm(fmt.Sprintf("Remove client key %d?", i+1)) {
 				ed.ProxyKeys = append(ed.ProxyKeys[:i], ed.ProxyKeys[i+1:]...)
 				changed = true
@@ -937,7 +987,9 @@ func defaultKeyName(provider string, number int) string {
 	name := strings.ToUpper(provider)
 	name = strings.NewReplacer("-", "_", ".", "_", "/", "_", " ", "_").Replace(name)
 	suffix := ""
-	if number > 1 { suffix = fmt.Sprintf("_%d", number) }
+	if number > 1 {
+		suffix = fmt.Sprintf("_%d", number)
+	}
 	return name + suffix + "_KEY"
 }
 
@@ -955,16 +1007,24 @@ func clearKindSpecificSettings(m *config.ModelDef) {
 }
 
 func limitInput(v *int) string {
-	if v == nil { return "0" }
+	if v == nil {
+		return "0"
+	}
 	return strconv.Itoa(*v)
 }
 
 func parseZeroAsUnset(s string) (*int, error) {
 	s = strings.TrimSpace(s)
-	if s == "" || s == "0" { return nil, nil }
+	if s == "" || s == "0" {
+		return nil, nil
+	}
 	n, err := strconv.Atoi(s)
-	if err != nil { return nil, fmt.Errorf("invalid integer %q", s) }
-	if n < 0 { return nil, fmt.Errorf("value cannot be negative") }
+	if err != nil {
+		return nil, fmt.Errorf("invalid integer %q", s)
+	}
+	if n < 0 {
+		return nil, fmt.Errorf("value cannot be negative")
+	}
 	return &n, nil
 }
 
@@ -974,8 +1034,12 @@ func validZeroOrPositiveInt(s string) error {
 }
 
 func maskSecret(value string) string {
-	if value == "" { return "(missing)" }
-	if len(value) <= 4 { return "••••" }
+	if value == "" {
+		return "(missing)"
+	}
+	if len(value) <= 4 {
+		return "••••"
+	}
 	return "••••••••" + value[len(value)-4:]
 }
 
@@ -990,27 +1054,35 @@ func modelConfiguredForProvider(ed *config.Editable, upstreamID, provider string
 
 func contains(items []string, value string) bool {
 	for _, item := range items {
-		if item == value { return true }
+		if item == value {
+			return true
+		}
 	}
 	return false
 }
 
 func containsFold(items []string, value string) bool {
 	for _, item := range items {
-		if strings.EqualFold(item, value) { return true }
+		if strings.EqualFold(item, value) {
+			return true
+		}
 	}
 	return false
 }
 
 func valueOr(value, fallback string) string {
-	if value == "" { return fallback }
+	if value == "" {
+		return fallback
+	}
 	return value
 }
 
 func confirm(question string) bool {
 	var answer bool
 	form := huh.NewForm(huh.NewGroup(huh.NewConfirm().Title(question).Value(&answer)))
-	if err := form.Run(); err != nil { return false }
+	if err := form.Run(); err != nil {
+		return false
+	}
 	return answer
 }
 

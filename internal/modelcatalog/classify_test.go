@@ -8,8 +8,8 @@ import (
 
 func TestClassifySuggestions(t *testing.T) {
 	tests := []struct {
-		name string
-		kind config.Kind
+		name                            string
+		kind                            config.Kind
 		vision, audio, video, reasoning bool
 	}{
 		{"Qwen3-VL-8B", config.KindChat, true, false, false, false},

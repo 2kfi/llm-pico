@@ -20,10 +20,18 @@ type Classification struct {
 
 func (c Classification) Summary() string {
 	parts := []string{string(c.Kind)}
-	if c.Vision { parts = append(parts, "vision") }
-	if c.AudioInput { parts = append(parts, "audio-in") }
-	if c.Video { parts = append(parts, "video") }
-	if c.Reasoning { parts = append(parts, "reasoning") }
+	if c.Vision {
+		parts = append(parts, "vision")
+	}
+	if c.AudioInput {
+		parts = append(parts, "audio-in")
+	}
+	if c.Video {
+		parts = append(parts, "video")
+	}
+	if c.Reasoning {
+		parts = append(parts, "reasoning")
+	}
 	return strings.Join(parts, ",")
 }
 
@@ -58,7 +66,9 @@ func hasVLMarker(modelID string) bool {
 	for _, token := range strings.FieldsFunc(strings.ToLower(modelID), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	}) {
-		if token == "vl" { return true }
+		if token == "vl" {
+			return true
+		}
 	}
 	// Some model families join the marker directly to the family name.
 	return strings.HasSuffix(normalize(modelID), "vl")
@@ -67,7 +77,9 @@ func hasVLMarker(modelID string) bool {
 func normalize(value string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(value) {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) { b.WriteRune(r) }
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
 	}
 	return b.String()
 }
@@ -75,7 +87,9 @@ func normalize(value string) string {
 func hasAny(value string, terms ...string) bool {
 	for _, term := range terms {
 		t := normalize(term)
-		if t != "" && strings.Contains(value, t) { return true }
+		if t != "" && strings.Contains(value, t) {
+			return true
+		}
 	}
 	return false
 }
