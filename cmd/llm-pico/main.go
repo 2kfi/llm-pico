@@ -131,6 +131,12 @@ func run(opts runOptions) error {
 	if err != nil {
 		return err
 	}
+	if len(cfg.Providers()) == 0 {
+		return fmt.Errorf("no providers configured; run 'llm-pico config' to add one")
+	}
+	if len(cfg.ModelList) == 0 {
+		return fmt.Errorf("no models configured; run 'llm-pico config' to add one")
+	}
 
 	reg, err := cfg.Registry()
 	if err != nil {

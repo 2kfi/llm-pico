@@ -40,6 +40,8 @@ type ModelDef struct {
 	Retries   *int
 	Budget    *int
 	Thinking  *bool
+	Tools     *bool
+	Reasoning *bool
 	Cache     *bool // nil = default (true); false = disabled
 	Media     []string
 	MediaSet  bool
@@ -49,15 +51,16 @@ type ModelDef struct {
 type Editable struct {
 	Dir       string
 	ProxyKeys []string
-	Keys      map[string]string // name -> value
-	Providers []ProviderDef
+	Keys        map[string]string // name -> value
+	DeletedKeys map[string]bool
+	Providers   []ProviderDef
 	Models    []ModelDef
 }
 
 // LoadEditable reads config files from dir into an editable form.
 // Missing files are treated as empty so the TUI can build a config from scratch.
 func LoadEditable(dir string) (*Editable, error) {
-	e := &Editable{Dir: dir, Keys: map[string]string{}}
+	e := &Editable{Dir: dir, Keys: map[string]string{}, DeletedKeys: map[string]bool{}}
 	keyPath := filepath.Join(dir, "keys.env")
 	if _, err := os.Stat(keyPath); err == nil {
 		env, err := keysenv.Load(keyPath)
@@ -139,6 +142,22 @@ func parseModelDefs(data []byte) ([]ModelDef, error) {
 	if body.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("models.yaml:%d: expected a mapping of model names", body.Line)
 	}
+	for _, model := range entries(body) {
+		if model.value.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("models.yaml:%d: %s: expected a mapping", model.value.Line, model.key)
+		}
+		for _, field := range entries(model.value) {
+			switch field.key {
+			case "ctx", "dims", "rpm", "rpd", "tpm", "tpd", "cpm", "cpd",
+				"daily-audio-sec", "audio-min", "max-output", "max_output",
+				"retries", "attempt-budget", "attempt_budget":
+				var value int
+				if err := field.value.Decode(&value); err != nil {
+					return nil, fmt.Errorf("models.yaml:%d: %s: %s must be an integer", field.value.Line, model.key, field.key)
+				}
+			}
+		}
+	}
 	var out []ModelDef
 	for _, entry := range entries(body) {
 		m := ModelDef{Name: entry.key}
@@ -186,6 +205,14 @@ func parseModelDefs(data []byte) ([]ModelDef, error) {
 					return nil, err
 				}
 				m.Thinking = &v
+			case "tools":
+				v, err := boolValue(f.value, m.Name, "tools")
+				if err != nil { return nil, err }
+				m.Tools = &v
+			case "reasoning":
+				v, err := boolValue(f.value, m.Name, "reasoning")
+				if err != nil { return nil, err }
+				m.Reasoning = &v
 			case "cache":
 				v, err := boolValue(f.value, m.Name, "cache")
 				if err != nil {
@@ -199,6 +226,8 @@ func parseModelDefs(data []byte) ([]ModelDef, error) {
 					return nil, fmt.Errorf("models.yaml:%d: %s: media: %v", f.keyLine, m.Name, err)
 				}
 				m.Media = names
+			default:
+				return nil, fmt.Errorf("models.yaml:%d: %s: unsupported field %q cannot be preserved by the editor", f.keyLine, m.Name, f.key)
 			}
 		}
 		out = append(out, m)
@@ -208,6 +237,9 @@ func parseModelDefs(data []byte) ([]ModelDef, error) {
 
 // Save writes provider.yaml, models.yaml and keys.env back to e.Dir.
 func (e *Editable) Save() error {
+	if err := os.MkdirAll(e.Dir, 0o755); err != nil {
+		return fmt.Errorf("create config dir: %w", err)
+	}
 	if err := e.SaveKeys(); err != nil {
 		return err
 	}
@@ -227,7 +259,7 @@ func (e *Editable) SaveKeys() error {
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("keys.env: %w", err)
 	}
-	content := renderKeysEnv(existing, e.ProxyKeys, e.Keys)
+	content := renderKeysEnv(existing, e.ProxyKeys, e.Keys, e.DeletedKeys)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return fmt.Errorf("write keys.env: %w", err)
 	}
@@ -262,6 +294,44 @@ func (e *Editable) SetKey(name, value string) {
 		e.Keys = map[string]string{}
 	}
 	e.Keys[name] = value
+	if e.DeletedKeys != nil { delete(e.DeletedKeys, name) }
+}
+
+// RemoveKeyIfUnreferenced removes a secret only after no provider refers to it.
+func (e *Editable) RemoveKeyIfUnreferenced(name string) {
+	for _, provider := range e.Providers {
+		for _, key := range provider.Keys {
+			if key == name { return }
+		}
+	}
+	delete(e.Keys, name)
+	if e.DeletedKeys == nil { e.DeletedKeys = map[string]bool{} }
+	e.DeletedKeys[name] = true
+}
+
+// DeleteProviderAndUnlink removes a provider and unlinks its models. Models
+// without any remaining provider slots are removed instead of being saved invalid.
+func (e *Editable) DeleteProviderAndUnlink(name string) {
+	e.DeleteProvider(name)
+	out := e.Models[:0]
+	for _, model := range e.Models {
+		kept := model.Providers[:0]
+		for _, provider := range model.Providers {
+			if provider != name { kept = append(kept, provider) }
+		}
+		model.Providers = kept
+		if len(model.Providers) > 0 { out = append(out, model) }
+	}
+	e.Models = out
+	for key := range e.Keys { e.RemoveKeyIfUnreferenced(key) }
+}
+
+// ModelDef returns a model definition by caller-facing name.
+func (e *Editable) ModelDef(name string) (ModelDef, bool) {
+	for _, model := range e.Models {
+		if model.Name == name { return model, true }
+	}
+	return ModelDef{}, false
 }
 
 // UpsertProvider adds or replaces a provider by name.
@@ -332,7 +402,7 @@ func (e *Editable) ModelsForProvider(provider string) []ModelDef {
 	return out
 }
 
-func renderKeysEnv(existing string, proxyKeys []string, keys map[string]string) string {
+func renderKeysEnv(existing string, proxyKeys []string, keys map[string]string, deleted map[string]bool) string {
 	seenProxy := false
 	seen := map[string]bool{}
 	var out []string
@@ -353,6 +423,9 @@ func renderKeysEnv(existing string, proxyKeys []string, keys map[string]string) 
 			continue
 		}
 		name = strings.TrimSpace(name)
+		if deleted[name] {
+			continue
+		}
 		if name == "PROXY_KEYS" {
 			out = append(out, "PROXY_KEYS="+strings.Join(proxyKeys, ","))
 			seenProxy = true
@@ -442,6 +515,8 @@ func marshalModels(models []ModelDef) ([]byte, error) {
 		if m.Thinking != nil {
 			addBool(val, "thinking", *m.Thinking)
 		}
+		if m.Tools != nil { addBool(val, "tools", *m.Tools) }
+		if m.Reasoning != nil { addBool(val, "reasoning", *m.Reasoning) }
 		if m.Cache != nil {
 			addBool(val, "cache", *m.Cache)
 		}
