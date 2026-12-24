@@ -1,0 +1,37 @@
+name: Temporary Go formatting
+on:
+  push:
+    branches:
+      - feat/config-tui
+permissions:
+  contents: write
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: feat/config-tui
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Format changed Go files
+        run: |
+          gofmt -w \
+            internal/config/edit.go \
+            internal/config/load.go \
+            internal/config/keyless_test.go \
+            internal/modelcatalog/classify.go \
+            internal/modelcatalog/classify_test.go \
+            internal/tui/configui/run.go
+      - name: Commit formatting
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add internal/config/edit.go internal/config/load.go internal/config/keyless_test.go internal/modelcatalog/classify.go internal/modelcatalog/classify_test.go internal/tui/configui/run.go
+          if git diff --cached --quiet; then
+            echo "Already formatted."
+            exit 0
+          fi
+          git commit -m "style(config): apply gofmt"
+          git push origin HEAD:feat/config-tui
