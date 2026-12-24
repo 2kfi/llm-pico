@@ -166,7 +166,7 @@ func providersSection(ed *config.Editable) (bool, error) {
 		form := huh.NewForm(huh.NewGroup(
 			huh.NewSelect[string]().
 				Title("Providers & API Keys").
-				Description("Manage existing adapters or add another provider. Keys are managed inside each provider.").
+				Description("Type to search providers. Enter opens the selected adapter; keys are managed inside each provider.").
 				Options(options...).
 				Filtering(true).
 				Value(&choice),
@@ -268,7 +268,7 @@ func providerDetail(ed *config.Editable, name string) (bool, error) {
 					p.Adapter, valueOr(p.BaseURL, "(adapter default)"), len(p.Keys))),
 			huh.NewSelect[string]().
 				Title("Provider API keys").
-				Description("Enter a key to replace or unlink it. Add as many keys as you need.").
+				Description("Type to search API keys. Enter opens a key to replace or unlink; add as many as you need.").
 				Options(options...).
 				Filtering(true).
 				Value(&choice),
@@ -572,7 +572,7 @@ func discoverAndConfigure(ed *config.Editable, p config.ProviderDef) (bool, erro
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewMultiSelect[string]().
 			Title("Models from " + p.Name).
-			Description("Type to filter. Space selects; Enter confirms. Choose '+ Add unlisted model' to enter a custom ID.").
+			Description("Type to filter, then press Enter to leave search. Space toggles selected models; Enter confirms. The custom-ID entry adds an unlisted model.").
 			Options(options...).
 			Filtering(true).
 			Limit(50).
