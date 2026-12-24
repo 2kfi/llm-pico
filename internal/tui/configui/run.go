@@ -651,7 +651,7 @@ func configureModel(ed *config.Editable, p config.ProviderDef, upstreamID string
 	form := huh.NewForm(huh.NewGroup(
 		huh.NewInput().
 			Title("Model name (caller-facing)").
-			Description("Upstream ID: " + upstreamID + "\nThe name your applications send to llm-pico.").
+			Description("Upstream ID: "+upstreamID+"\nThe name your applications send to llm-pico.").
 			Value(&name).
 			Validate(func(s string) error {
 				if strings.TrimSpace(s) == "" {
