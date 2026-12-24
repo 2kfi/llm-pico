@@ -1,0 +1,40 @@
+name: Temporary PR Go formatting
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: write
+jobs:
+  format:
+    if: github.event.pull_request.head.ref == 'feat/config-tui' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.ref }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Format Go files
+        run: |
+          gofmt -w \
+            internal/config/edit.go \
+            internal/config/load.go \
+            internal/config/keyless_test.go \
+            internal/modelcatalog/classify.go \
+            internal/modelcatalog/classify_test.go \
+            internal/tui/configui/run.go
+      - name: Commit formatting
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add internal/config/edit.go internal/config/load.go internal/config/keyless_test.go internal/modelcatalog/classify.go internal/modelcatalog/classify_test.go internal/tui/configui/run.go
+          if git diff --cached --quiet; then
+            echo "Already formatted."
+            exit 0
+          fi
+          git commit -m "style(config): apply gofmt"
+          git push origin HEAD:feat/config-tui
